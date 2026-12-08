@@ -1,7 +1,7 @@
 """Route new signals to explicit per-market profiles without changing research.
 
 BTC, ETH and SOL default to the existing group adapter. BTC can instead use
-only the new breakdown rule, with no fallback to either legacy direction.
+breakdown shorts, with an explicit option to allow group longs in personal scans.
 DOT and SUI use the frozen L1 signal rule. The usual BingX publication and
 sizing checks still apply.
 """
@@ -13,9 +13,10 @@ import time
 
 from evaluation import sector_entries as entries
 from evaluation.sector_data import FOUR_HOURS, digest
-from miniapp.signal_markets import GROUP_RULES, L1_TWO_CLOSE, pair_symbol, profile_for
-from miniapp.signal_preferences import PILOT_SYMBOLS, SIDES
+from miniapp.signal_markets import GROUP_RULES, L1_TWO_CLOSE, PERSONAL_SCANNER_SOURCE, pair_symbol, profile_for
+from miniapp.signal_preferences import PILOT_SYMBOLS, SIDES, enabled as personal_scan_enabled
 from trading import btc_breakdown, btc_breakdown_plan, directional_group_scan, group_plan, l1_two_close
+from trading.group_journal_ideas import VERSION as JOURNAL_VERSION
 from trading.trade_plan import last_price_from_snapshot, normalize_for_contract, plan_payload_errors
 
 
@@ -23,6 +24,8 @@ VERSION = "bingx-five-markets-v1"
 L1_VERSION = "l1-bingx-two-close-v1"
 BTC_SIGNAL_MODE_ENV = "BINGX_BTC_SIGNAL_MODE"
 BTC_BREAKDOWN_ONLY = "breakdown-only"
+BTC_BREAKDOWN_WITH_PERSONAL_LONG = "breakdown-with-personal-long"
+_BTC_BREAKDOWN_MODES = (BTC_BREAKDOWN_ONLY, BTC_BREAKDOWN_WITH_PERSONAL_LONG)
 logger = logging.getLogger(__name__)
 
 
@@ -34,6 +37,10 @@ def _btc_signal_mode(symbol):
     return os.environ.get(BTC_SIGNAL_MODE_ENV, "") if symbol == btc_breakdown.SYMBOL else ""
 
 
+def _btc_personal_long_enabled(mode):
+    return mode == BTC_BREAKDOWN_WITH_PERSONAL_LONG and personal_scan_enabled()
+
+
 def requires_saved_signal(plan):
     """Do not show an untracked trade, even for a legacy BTC draft with no tags."""
     return bool(plan.get("strategy") or _btc_signal_mode(pair_symbol(plan.get("symbol"))))
@@ -43,7 +50,10 @@ def btc_signal_profile():
     """Report the startup profile without exposing environment values."""
     mode = _btc_signal_mode(btc_breakdown.SYMBOL)
     if mode:
-        return f"{btc_breakdown.VERSION}:breakdown-only" if mode == BTC_BREAKDOWN_ONLY else "blocked-invalid-mode"
+        if mode not in _BTC_BREAKDOWN_MODES:
+            return "blocked-invalid-mode"
+        active_mode = BTC_BREAKDOWN_WITH_PERSONAL_LONG if _btc_personal_long_enabled(mode) else BTC_BREAKDOWN_ONLY
+        return f"{btc_breakdown.VERSION}:{active_mode}"
     return f"{btc_breakdown.VERSION}:legacy-long" if _btc_breakdown_enabled() else "legacy-group"
 
 
@@ -158,7 +168,9 @@ def make_plan(snapshot, deposit, risk_pct, lev, margin, *, now=None, markets=Non
     options = dict(now=now, markets=markets, market_checks=market_checks)
     if profile == GROUP_RULES:
         mode = _btc_signal_mode(symbol)
-        if mode == BTC_BREAKDOWN_ONLY:
+        if mode in _BTC_BREAKDOWN_MODES:
+            if _btc_personal_long_enabled(mode):
+                options["disabled_long_reason"] = "btc_long_personal_only"
             return btc_breakdown_plan.make_plan(
                 snapshot, deposit, risk_pct, lev, margin, allow_legacy_long=False, **options,
             )
@@ -178,9 +190,9 @@ def requested_scan_sides(symbol, requested):
     if symbol not in PILOT_SYMBOLS:
         return ()
     mode = _btc_signal_mode(symbol)
-    if mode == BTC_BREAKDOWN_ONLY:
+    if mode in _BTC_BREAKDOWN_MODES and not _btc_personal_long_enabled(mode):
         return ("short",) if "short" in requested else ()
-    if mode:
+    if mode and mode not in _BTC_BREAKDOWN_MODES:
         return ()
     return tuple(side for side in SIDES if side in requested)
 
@@ -191,7 +203,7 @@ def make_requested_scan_plan(snapshot, deposit, risk_pct, lev, margin, *, reques
     if requested_side not in requested_scan_sides(symbol, (requested_side,)):
         return _skip(symbol, "group_no_setup:direction_not_enabled")
     if requested_side == "short" and symbol == btc_breakdown.SYMBOL and (
-        _btc_signal_mode(symbol) == BTC_BREAKDOWN_ONLY or _btc_breakdown_enabled()
+        _btc_signal_mode(symbol) in _BTC_BREAKDOWN_MODES or _btc_breakdown_enabled()
     ):
         return btc_breakdown_plan.make_plan(
             snapshot, deposit, risk_pct, lev, margin, now=now, market_checks=False,
@@ -200,20 +212,27 @@ def make_requested_scan_plan(snapshot, deposit, risk_pct, lev, margin, *, reques
     return directional_group_scan.make_plan(snapshot, requested_side, deposit, risk_pct, lev, margin, now=now)
 
 
-def prepare_for_publication(plan):
+def prepare_for_publication(plan, *, source=None):
     symbol = pair_symbol(plan.get("symbol"))
     profile = profile_for(symbol)
     if profile not in {GROUP_RULES, L1_TWO_CLOSE}:
         return None
     strategy = plan.get("strategy") or {}
     mode = _btc_signal_mode(symbol)
+    primary = plan.get("primary") or {}
     breakdown = strategy.get("version") == btc_breakdown.VERSION or strategy.get("family") == btc_breakdown.FAMILY
-    if mode and (mode != BTC_BREAKDOWN_ONLY or not breakdown):
+    personal_btc_long = (
+        _btc_personal_long_enabled(mode) and source == PERSONAL_SCANNER_SOURCE
+        and plan.get("requested_side") == primary.get("side") == "long"
+        and strategy.get("group") == "core_btc" and strategy.get("entry_type") == "stop"
+        and strategy.get("version") in (group_plan.VERSION, JOURNAL_VERSION)
+    )
+    if mode and (mode not in _BTC_BREAKDOWN_MODES or not (breakdown or personal_btc_long)):
         return None
     if breakdown:
-        if (symbol != btc_breakdown.SYMBOL or (mode != BTC_BREAKDOWN_ONLY and not _btc_breakdown_enabled())
+        if (symbol != btc_breakdown.SYMBOL or (mode not in _BTC_BREAKDOWN_MODES and not _btc_breakdown_enabled())
                 or strategy.get("version") != btc_breakdown.VERSION or strategy.get("family") != btc_breakdown.FAMILY
-                or (plan.get("primary") or {}).get("side") != "short"):
+                or primary.get("side") != "short"):
             return None
         return btc_breakdown_plan.prepare_for_publication(plan)
     if profile == L1_TWO_CLOSE:

@@ -215,6 +215,18 @@ def test_final_publication_rejects_chased_used_expired_or_disabled_plan(engine,m
     assert active_plan.prepare_for_publication(plan) is None and len(public.calls)==call_count
 
 
+def test_new_personal_long_mode_preserves_valid_breakdown_short(engine, monkeypatch):
+    breakdown_only(monkeypatch)
+    legacy = active_plan.make_plan(snapshot(), 300, 2, 10, "cross", now=NOW, market_checks=False)
+    monkeypatch.setenv("UCB_DIRECTION_PILOT", "1")
+    monkeypatch.setenv(active_plan.BTC_SIGNAL_MODE_ENV, active_plan.BTC_BREAKDOWN_WITH_PERSONAL_LONG)
+    assert legacy["primary"]["side"] == "short"
+    assert active_plan.make_plan(snapshot(), 300, 2, 10, "cross", now=NOW, market_checks=False) == legacy
+    assert active_plan.make_requested_scan_plan(snapshot(), 300, 2, 10, "cross",
+                                                requested_side="short", now=NOW) == legacy
+    assert active_plan.prepare_for_publication(legacy, source="scanner") is not None
+
+
 def configure_manual_bot(bot, monkeypatch):
     async def allowed(_):
         return "paid"

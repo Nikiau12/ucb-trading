@@ -223,7 +223,7 @@ def test_scheduled_group_signal_is_persisted_delivered_and_accessible_without_au
     monkeypatch.setattr(bot.st,"DATABASE_URL",url)
     monkeypatch.setattr(background_loops,"SIGNAL_SYMBOLS",("ETH_USDT",))
     monkeypatch.setattr(bot.sc,"scan_all",lambda *_args,**_kwargs:[plan])
-    monkeypatch.setattr(bot.core_plan,"prepare_for_publication",lambda p:p)
+    monkeypatch.setattr(bot.core_plan,"prepare_for_publication",lambda p, *, source:p)
     monkeypatch.setattr(bot.notifier,"active_users",{"4242"})
     monkeypatch.setattr(bot.notifier,"send_message_to_user",send)
     monkeypatch.setattr(bot.st,"record_runtime_health",finish)

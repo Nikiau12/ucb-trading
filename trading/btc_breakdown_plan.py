@@ -13,7 +13,7 @@ logger = logging.getLogger(__name__)
 
 
 def make_plan(snapshot, deposit, risk_pct, lev, margin, *, now=None, markets=None,
-              market_checks=True, allow_legacy_long=True):
+              market_checks=True, allow_legacy_long=True, disabled_long_reason="btc_long_disabled"):
     """Build the new BTC short. The older opt-in can still keep legacy longs."""
     if pair_symbol(snapshot.get("symbol")) != rule.SYMBOL:
         return {"symbol":rule.SYMBOL,"side":"skip","confidence":0.,"reasons":["active_matching_contract_required"]}
@@ -49,7 +49,7 @@ def make_plan(snapshot, deposit, risk_pct, lev, margin, *, now=None, markets=Non
         if symbol not in market:
             market[symbol] = group.history(symbol,as_of,snapshot)
         feature_cache = {}
-        long = {"status":"no_setup","reason":"btc_long_disabled"}
+        long = {"status":"no_setup","reason":disabled_long_reason}
         if allow_legacy_long:
             _, _, passports = group.catalog()
             passport = passports.get(symbol)
