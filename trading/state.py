@@ -6,8 +6,9 @@ import os
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Optional
-from miniapp import bingx_account as accounts, groups, tracking
-from miniapp.signal_markets import profile_for
+from miniapp import bingx_account as accounts, groups, signal_preferences, tracking
+from miniapp.signal_markets import PERSONAL_SCANNER_SOURCE, profile_for
+from trading import personal_scan_delivery
 
 logger = logging.getLogger("ucb.state")
 
@@ -206,6 +207,7 @@ def _scanner_signal_is_allowed(connection, symbol: str, side: str, levels: dict,
         FROM signals s
         LEFT JOIN signal_lifecycle l ON l.signal_id = s.id
         WHERE s.symbol = %s AND (s.source = 'scanner' OR %s)
+          AND s.source <> 'personal_scanner'
           AND (
               s.created_at >= NOW() - (%s * INTERVAL '1 second')
               OR l.status IN ('replay_pending', 'waiting_entry', 'active', 'tp1_reached')
@@ -472,14 +474,36 @@ def save_signal(plan: dict, symbol: str, side: str, confidence: float, source: s
     tps = primary.get("tps") or []
     rules = _signal_contract_rules(plan)
     reason, regime, timeframe = signal_context(plan)
-    origin = source if source in {"scanner", "manual"} else "manual"
+    personal = source == PERSONAL_SCANNER_SOURCE
+    if personal and (not signal_preferences.enabled() or symbol not in signal_preferences.PILOT_SYMBOLS):
+        return None
+    origin = source if source in {"scanner", "manual", PERSONAL_SCANNER_SOURCE} else "manual"
     try:
         entry_expiry_seconds, max_holding_seconds = _signal_lifecycle_durations(plan)
         strategy = plan.get("strategy")
+        if personal and (
+            not strategy or strategy.get("entry_type") != "stop" or not strategy.get("version")
+            or not strategy.get("decision_key") or type(strategy.get("signal_time")) is not int
+            or str(primary.get("side", "")).lower() != str(side).lower()
+        ):
+            return None
         if strategy and not 0 <= time.time() - float(strategy.get("verified_at", 0)) <= 60:
             return None
         with psycopg.connect(DATABASE_URL) as connection:
-            if origin == "scanner" or strategy:
+            if personal:
+                connection.execute("SELECT pg_advisory_xact_lock(20261208, hashtext(%s))",
+                                   (f"{symbol}:{side.upper()}",))
+                same = connection.execute(
+                    """SELECT s.id, l.status = 'waiting_entry' AND l.entry_expires_at > NOW()
+                       FROM signals s JOIN signal_lifecycle l ON l.signal_id = s.id
+                       WHERE s.source = %s AND s.symbol = %s AND s.side = %s
+                         AND s.strategy_metadata->>'version' = %s
+                         AND s.strategy_metadata->>'decision_key' = %s""",
+                    (origin, symbol, side.upper(), strategy["version"], strategy["decision_key"]),
+                ).fetchone()
+                if same:
+                    return same[0] if same[1] else None
+            elif origin == "scanner" or strategy:
                 # Serialize all scanner inserts for this market, including across workers.
                 connection.execute(
                     "SELECT pg_advisory_xact_lock(%s, hashtext(%s))",
@@ -500,7 +524,8 @@ def save_signal(plan: dict, symbol: str, side: str, confidence: float, source: s
                     same = connection.execute(
                         """SELECT s.id, l.status FROM signals s
                            JOIN signal_lifecycle l ON l.signal_id = s.id
-                           WHERE s.strategy_metadata->>'version' = %s
+                           WHERE s.source <> 'personal_scanner'
+                             AND s.strategy_metadata->>'version' = %s
                              AND s.strategy_metadata->>'decision_key' = %s""",
                         (strategy["version"], strategy["decision_key"]),
                     ).fetchone()
@@ -532,7 +557,14 @@ def save_signal(plan: dict, symbol: str, side: str, confidence: float, source: s
                  reason, regime, timeframe, origin,
                  json.dumps(strategy, allow_nan=False) if strategy else None),
             ).fetchone()
-            if row:
+            if row and personal:
+                connection.execute(
+                    """INSERT INTO signal_lifecycle (
+                           signal_id, status, entry_expires_at, max_holding_seconds
+                       ) VALUES (%s, 'waiting_entry', TO_TIMESTAMP(%s), %s)""",
+                    (row[0], strategy["entry_expires_at"], max_holding_seconds),
+                )
+            elif row:
                 connection.execute(
                     """
                     INSERT INTO signal_lifecycle (
@@ -620,6 +652,33 @@ def grant_signal_access(user_id: int, signal_id: int) -> None:
         logger.warning("signal access write failed: %s", type(exc).__name__)
 
 
+def claim_personal_scan_delivery(user_id, signal_id):
+    if not (_db_ready() and signal_preferences.enabled()):
+        return False
+    try:
+        with psycopg.connect(DATABASE_URL) as connection:
+            return personal_scan_delivery.claim(
+                connection, int(user_id), int(signal_id), now=datetime.now(timezone.utc),
+                daily_limit=MAX_SCANNER_SIGNALS_PER_UTC_DAY, block_limit=scanner_block_limit,
+                open_statuses=OPEN_SIGNAL_STATUSES, reuse_seconds=SIGNAL_SETUP_REUSE_SECS,
+                levels_are_similar=_levels_are_similar, alert_is_allowed=_alert_is_allowed,
+            )
+    except Exception as exc:
+        logger.warning("personal setup claim failed: %s", type(exc).__name__)
+        return False
+
+
+def finish_personal_scan_delivery(user_id, signal_id, sent):
+    if not _db_ready():
+        return False
+    try:
+        with psycopg.connect(DATABASE_URL) as connection:
+            return personal_scan_delivery.finish(connection, int(user_id), int(signal_id), sent=bool(sent))
+    except Exception as exc:
+        logger.warning("personal setup completion failed: %s", type(exc).__name__)
+        return False
+
+
 def load_trackable_signals(limit: int = 200) -> list[dict]:
     """Load signals whose entry, TP1, or TP2 still needs public-price tracking."""
     if not _db_ready():
@@ -635,7 +694,7 @@ def load_trackable_signals(limit: int = 200) -> list[dict]:
                 FROM signal_lifecycle l
                 JOIN signals s ON s.id = l.signal_id
                 WHERE l.status IN ('replay_pending', 'waiting_entry', 'active', 'tp1_reached')
-                  AND s.source IN ('scanner', 'manual')
+                  AND s.source IN ('scanner', 'manual', 'personal_scanner')
                 ORDER BY
                     CASE WHEN l.status = 'replay_pending' THEN 0 ELSE 1 END,
                     CASE WHEN l.status = 'replay_pending' THEN s.created_at END DESC,
@@ -1194,6 +1253,65 @@ def user_accepts_symbol(user_id, symbol):
             return groups.matches(symbol, groups.load_groups(connection, int(user_id)))
     except Exception:
         return False
+
+
+def user_accepts_signal(user_id, symbol, side, personal=None):
+    """Apply the pilot only to new setups; missing preferences keep legacy groups."""
+    if not signal_preferences.enabled():
+        return personal is not True and user_accepts_symbol(user_id, symbol)
+    try:
+        if not _db_ready():
+            settings = _load().get('user_settings', {}).get(str(user_id), {})
+            selection, legacy_groups = settings.get('signal_preferences'), settings.get('signal_groups')
+        else:
+            with psycopg.connect(DATABASE_URL) as connection:
+                row = connection.execute(
+                    "SELECT signal_preferences, signal_groups FROM user_profiles WHERE telegram_user_id = %s",
+                    (int(user_id),),
+                ).fetchone()
+            selection, legacy_groups = row if row else (None, None)
+        if personal is not None and personal != (selection is not None):
+            return False
+        return signal_preferences.matches(symbol, side, selection, legacy_groups)
+    except Exception as exc:
+        logger.warning("signal preference lookup failed: %s", type(exc).__name__)
+        return False
+
+
+def load_scanner_scopes(active_users):
+    """One preference read per scan batch, scoped to current alert recipients."""
+    ids = set()
+    for user_id in active_users:
+        try:
+            uid = int(user_id)
+        except (TypeError, ValueError):
+            continue
+        if 0 < uid < 2**63:
+            ids.add(uid)
+    if not ids:
+        return (), (), {}
+    if not _db_ready():
+        settings = _load().get("user_settings", {})
+        by_user = {uid: (settings.get(str(uid), {}).get("signal_preferences"),
+                         settings.get(str(uid), {}).get("signal_groups")) for uid in ids}
+    else:
+        # Propagate database failure rather than broadening anyone's selection.
+        with psycopg.connect(DATABASE_URL) as connection:
+            rows = connection.execute(
+                """SELECT telegram_user_id, signal_preferences, signal_groups
+                   FROM user_profiles WHERE telegram_user_id = ANY(%s)""",
+                (sorted(ids),),
+            ).fetchall()
+        by_user = {int(uid): (selection, legacy_groups) for uid, selection, legacy_groups in rows}
+    legacy, personal, selections = [], [], []
+    for uid in sorted(ids):
+        selection, legacy_groups = by_user.get(uid, (None, None))
+        if selection is None:
+            legacy.append(str(uid))
+        else:
+            personal.append(str(uid))
+            selections.append((selection, legacy_groups))
+    return tuple(legacy), tuple(personal), signal_preferences.scan_union(selections)
 
 
 def set_trade_tracking(user_id, signal_id, active):

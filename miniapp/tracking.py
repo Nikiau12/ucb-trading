@@ -28,7 +28,7 @@ def set_tracking(connection, user_id, signal_id, active):
         raise TrackingError('already_exited')
     row = connection.execute("""SELECT s.symbol,s.side,l.status FROM signals s
         LEFT JOIN signal_lifecycle l ON l.signal_id=s.id
-        WHERE s.id=%s AND s.source IN ('scanner','manual') AND
+        WHERE s.id=%s AND s.source IN ('scanner','manual','personal_scanner') AND
         (EXISTS (SELECT 1 FROM user_signal_access a WHERE a.signal_id=s.id AND a.telegram_user_id=%s)
          OR (s.source='scanner' AND EXISTS (SELECT 1 FROM subscriptions p WHERE p.telegram_user_id=%s AND p.paid_until>NOW())))""",
         (signal_id,user_id,user_id)).fetchone()

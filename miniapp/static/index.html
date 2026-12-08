@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#0b1019">
   <title>UCB Trading</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261102-chart-touch-2">
+  <link rel="stylesheet" href="/static/styles.css?v=20261208-directions-1">
   <link rel="stylesheet" href="/static/home-light.css?v=20261102-chart-touch-2">
   <link rel="stylesheet" href="/static/home-dark.css?v=20261107-account-1">
   <script src="/static/telegram-web-app.js"></script>
@@ -92,6 +92,33 @@
 
       <section class="view" id="signals-view" data-view="signals">
         <div class="page-heading"><div><p class="eyebrow" data-i18n="scanner">MARKET SCANNER</p><h1 data-i18n="signalHistory">Signal history</h1><p class="page-subtitle" data-i18n="signalHistoryNote">These are market signals, not your personal trades. You decide whether to enter.</p></div></div>
+        <details class="signal-preferences" id="signal-preferences-panel" hidden>
+          <summary data-i18n="signalNotifications">Signal notifications</summary>
+          <form id="signal-preferences-form" aria-describedby="signal-preferences-help">
+            <p id="signal-preferences-help" data-i18n="signalPrefsHelp">Choose what the bot sends. Leaving both lists empty pauses new setups, not updates for tracked trades.</p>
+            <fieldset>
+              <legend data-i18n="signalPrefsLong">Longs</legend>
+              <div class="signal-preference-coins">
+                <label><input type="checkbox" name="long" value="BTC_USDT"> BTC</label>
+                <label><input type="checkbox" name="long" value="ETH_USDT"> ETH</label>
+                <label><input type="checkbox" name="long" value="SOL_USDT"> SOL</label>
+              </div>
+            </fieldset>
+            <fieldset>
+              <legend data-i18n="signalPrefsShort">Shorts</legend>
+              <div class="signal-preference-coins">
+                <label><input type="checkbox" name="short" value="BTC_USDT"> BTC</label>
+                <label><input type="checkbox" name="short" value="ETH_USDT"> ETH</label>
+                <label><input type="checkbox" name="short" value="SOL_USDT"> SOL</label>
+              </div>
+            </fieldset>
+            <p id="signal-preferences-status" role="status"></p>
+            <div class="signal-preferences-actions">
+              <button type="submit" class="primary-button" data-i18n="saveSettings">Save settings</button>
+              <button type="button" class="secondary-button" id="reset-signal-preferences" data-i18n="signalPrefsReset">Restore previous delivery</button>
+            </div>
+          </form>
+        </details>
         <div class="signal-group-toolbar">
           <details class="signal-group-field"><summary data-i18n="coinGroups">Coin groups</summary><fieldset id="signal-group" aria-describedby="signal-filter-note"><legend class="sr-only" data-i18n="coinGroups">Coin groups</legend></fieldset></details>
           <button type="button" class="secondary-button signal-filter-reset" id="reset-signal-filters" hidden data-i18n="resetFilters">Reset filters</button>
@@ -214,6 +241,6 @@
   <div class="toast" id="toast" role="status"></div>
   <script src="/static/asset-icons.js?v=20261029-2"></script>
   <script src="/static/asset-groups.js?v=20261107-runtime-2"></script>
-  <script src="/static/app.js?v=20261203-active-markets-1"></script>
+  <script src="/static/app.js?v=20261208-directions-1"></script>
 </body>
 </html>

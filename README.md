@@ -81,6 +81,16 @@ exchange order. This pending-entry variant is **not** the historical
 next-open replay and does not inherit its returns. Do not infer live
 readiness from the opt-in integration or the 4H-only delivery model.
 
+Set `UCB_DIRECTION_PILOT=1` on the worker and Mini App to expose the optional
+BTC/ETH/SOL scanner preferences. The worker evaluates the requested directions
+independently from a shared market snapshot. A personal delivery is scoped to
+one recipient: their previous setups, send attempts and limits do not govern
+anyone else's delivery. An unset selection retains the legacy market feed and
+groups; two empty lists pause only that user's new automatic setups. Existing
+strategies, manual commands and ongoing trade tracking are unchanged. To pause
+the feature without interrupting the lifecycle of sent ideas, turn off the
+flag on both services without rolling back the additive migration.
+
 ### Telegram Mini App
 
 The Mini App provides:

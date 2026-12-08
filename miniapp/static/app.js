@@ -271,10 +271,20 @@ const demoStrings=['demoReadOnly','demoBalanceNote','demoKeyHelp','demoConnect',
 for(const [lang,values] of Object.entries(demoCopy))demoStrings.forEach((key,i)=>translations[lang][key]=values[i]);
 const marketSignalsCopy={en:'SIGNALS BY MARKET',ru:'СИГНАЛЫ ПО МОНЕТАМ',de:'SIGNALE NACH MARKT',fr:'SIGNAUX PAR MARCHÉ',es:'SEÑALES POR MERCADO'};
 for(const [lang,label] of Object.entries(marketSignalsCopy))translations[lang].activeMarketSignals=label;
+const signalPreferencesCopy={
+  en:['Signal notifications','Choose what the bot sends. Leaving both lists empty pauses new setups, not updates for tracked trades.','Longs','Shorts','Restore previous delivery','Your previous notification settings are in use.','Delivery follows your selection.','New setup notifications are paused.','Unsaved changes.','Groups filter this list. New setups in Telegram follow your notification selection.'],
+  ru:['Уведомления о сигналах','Выбери, что бот будет присылать. Пустой выбор ставит новые сетапы на паузу. Обновления по отслеживаемым сделкам продолжат приходить.','Лонги','Шорты','Вернуть прежнюю рассылку','Действуют прежние настройки уведомлений.','Бот присылает сетапы по твоему выбору.','Новые уведомления о сетапах на паузе.','Есть несохранённые изменения.','Группы фильтруют этот список. Новые сетапы в Telegram приходят по твоему выбору в уведомлениях.'],
+  de:['Signalbenachrichtigungen','Wähle, welche Signale der Bot sendet. Leere Listen pausieren neue Setups, nicht Updates zu beobachteten Trades.','Longs','Shorts','Vorherigen Versand wiederherstellen','Die bisherigen Einstellungen sind aktiv.','Der Bot sendet Signale nach deiner Auswahl.','Neue Setup-Benachrichtigungen sind pausiert.','Ungespeicherte Änderungen.','Gruppen filtern diese Liste. Neue Setups in Telegram folgen deiner Benachrichtigungsauswahl.'],
+  fr:['Notifications de signaux','Choisis les signaux envoyés par le bot. Deux listes vides suspendent les nouveaux setups, pas le suivi des trades en cours.','Longs','Shorts','Rétablir les notifications précédentes','Les paramètres précédents sont actifs.','Le bot envoie les setups selon ta sélection.','Les notifications de nouveaux setups sont en pause.','Modifications non enregistrées.','Les groupes filtrent cette liste. Les nouveaux setups Telegram suivent tes préférences de notification.'],
+  es:['Notificaciones de señales','Elige las señales que envía el bot. Dos listas vacías pausan las nuevas configuraciones, no las actualizaciones de operaciones seguidas.','Largos','Cortos','Restaurar las notificaciones anteriores','Se aplican los ajustes anteriores.','El bot envía señales según tu selección.','Las notificaciones de nuevas configuraciones están en pausa.','Cambios sin guardar.','Los grupos filtran esta lista. Las nuevas señales en Telegram siguen tus preferencias de notificación.'],
+};
+const signalPreferenceKeys=['signalNotifications','signalPrefsHelp','signalPrefsLong','signalPrefsShort','signalPrefsReset','signalPrefsLegacy','signalPrefsActive','signalPrefsPaused','signalPrefsDirty','signalPrefsGroupNote'];
+for(const [lang,copy] of Object.entries(signalPreferencesCopy))signalPreferenceKeys.forEach((key,i)=>translations[lang][key]=copy[i]);
 const demoAccountPath='/api/bingx-demo-account';
 let demoAccount=null,demoAction='',demoError='';
 let settingsDirty=false,settingsBusy=false,balanceBusy=false;
 let groupBusy=false,trackingBusy=false,accountBusy=false;
+let signalPreferencesDirty=false,signalPreferencesBusy=false;
 let profile=null,signals=[],language='en',activeFilter='ALL',activeGroups=null,selectedSignal=null;
 const pinnedNoSetup=(()=>{const raw=new URLSearchParams(window.location.search).get('no_setup')||'';const symbol=raw.trim().toUpperCase();return /^[A-Z0-9]{2,20}_USDT$/.test(symbol)?symbol:'';})();
 const HOME_CHART_SYMBOL='BTC_USDT';
@@ -334,6 +344,7 @@ function paywalled(){
 
 function renderProfile(){
   renderAccount();
+  renderSignalPreferences();
   if(profile&&!groupBusy)activeGroups=profile.signal_groups??null;
   if(!profile)return;
   const set=(selector,value)=>{const node=$(selector);if(node)node.textContent=value;};
@@ -622,6 +633,8 @@ function renderSignalFilters(shown){
   picker.innerHTML=options.map(([id,label])=>`<label><input type="checkbox" data-group-id="${id}" ${((id==='ALL'&&activeGroups===null)||(id!=='ALL'&&activeGroups?.includes(id)))?'checked':''} ${groupBusy?'disabled':''}><span>${escapeHtml(label)}</span></label>`).join('');
   const reset=$('#reset-signal-filters');
   reset.hidden=activeGroups===null&&activeFilter==='ALL';reset.disabled=groupBusy;
+  const pilotSelection=profile?.signal_direction_pilot&&profile.signal_preferences!=null;
+  $('#signal-filter-note').textContent=tr(pilotSelection?'signalPrefsGroupNote':'groupFilterNote');
   document.querySelectorAll('[data-filter]').forEach(button=>{
     const selected=button.dataset.filter===activeFilter;
     button.classList.toggle('selected',selected);button.setAttribute('aria-pressed',String(selected));
@@ -1014,6 +1027,16 @@ async function refreshLiveData(){
 document.querySelectorAll('.bottom-nav button').forEach(button=>button.addEventListener('click',async()=>{showView(button.dataset.target);if(button.dataset.target==='overview'&&chartFollowsSelectedSignal){chartFollowsSelectedSignal=false;selectedSignal=preferredSignal();selectTimeframe('4h');renderHome();await loadHomeChart();}}));
 document.querySelectorAll('[data-go]').forEach(button=>button.addEventListener('click',()=>showView(button.dataset.go)));
 document.querySelectorAll('[data-filter]').forEach(button=>button.addEventListener('click',()=>{activeFilter=button.dataset.filter;renderSignals()}));
+$('#signal-preferences-form').addEventListener('change',()=>{
+  signalPreferencesDirty=true;
+  renderSignalPreferences();
+});
+$('#signal-preferences-form').addEventListener('submit',event=>{
+  event.preventDefault();
+  const checked=new FormData(event.currentTarget);
+  void saveSignalPreferences({long:checked.getAll('long'),short:checked.getAll('short')});
+});
+$('#reset-signal-preferences').addEventListener('click',()=>saveSignalPreferences(null));
 $('#signal-group').addEventListener('change',event=>{
   const id=event.target.dataset.groupId;if(!id)return;
   if(id==='ALL'){saveGroups(event.target.checked?null:[]);return;}
@@ -1200,6 +1223,42 @@ setInterval(refreshLiveData,60000);
 setInterval(refreshDemoAccountIfVisible,60000);
 document.addEventListener('visibilitychange',refreshDemoAccountIfVisible);
 
+
+function renderSignalPreferences(){
+  const panel=$('#signal-preferences-panel');
+  panel.hidden=!profile?.signal_direction_pilot;
+  if(panel.hidden)return;
+  const selected=profile.signal_preferences??null;
+  const form=$('#signal-preferences-form');
+  form.setAttribute('aria-busy',String(signalPreferencesBusy));
+  for(const input of form.querySelectorAll('input')){
+    if(!signalPreferencesDirty&&!signalPreferencesBusy)input.checked=Boolean(selected?.[input.name]?.includes(input.value));
+    input.disabled=signalPreferencesBusy;
+  }
+  form.querySelector('button[type=submit]').disabled=signalPreferencesBusy;
+  $('#reset-signal-preferences').disabled=signalPreferencesBusy||(!selected&&!signalPreferencesDirty);
+  const status=signalPreferencesDirty?'signalPrefsDirty':selected===null?'signalPrefsLegacy':
+    selected.long.length||selected.short.length?'signalPrefsActive':'signalPrefsPaused';
+  $('#signal-preferences-status').textContent=tr(status);
+}
+
+async function saveSignalPreferences(selection){
+  if(signalPreferencesBusy||!profile?.signal_direction_pilot)return;
+  signalPreferencesBusy=true;
+  renderSignalPreferences();
+  try{
+    const saved=await api('/api/settings',{method:'PATCH',body:JSON.stringify({signal_preferences:selection})});
+    profile.signal_preferences=saved.signal_preferences;
+    signalPreferencesDirty=false;
+    showToast(tr('saved'));
+  }catch(error){
+    showToast(tr('saveFailed'));
+  }finally{
+    signalPreferencesBusy=false;
+    renderSignalPreferences();
+    renderSignals();
+  }
+}
 
 async function saveGroups(next){
   if(groupBusy)return;

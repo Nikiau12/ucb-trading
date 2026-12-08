@@ -48,9 +48,9 @@ except ImportError:
     )
 
 try:
-    from . import bingx_account as accounts, bingx_demo, tracking, groups, signal_markets
+    from . import bingx_account as accounts, bingx_demo, tracking, groups, signal_markets, signal_preferences
 except ImportError:
-    import bingx_account as accounts, bingx_demo, tracking, groups, signal_markets
+    import bingx_account as accounts, bingx_demo, tracking, groups, signal_markets, signal_preferences
 
 logger = logging.getLogger("ucb.miniapp")
 
@@ -170,6 +170,8 @@ class SlidingWindowLimiter:
 rate_limiter = SlidingWindowLimiter()
 market_cache = {}
 market_cache_lock = threading.Lock()
+demo_signal_preferences = {}
+demo_signal_preferences_lock = threading.Lock()
 
 
 class HttpMetrics:
@@ -252,6 +254,7 @@ class SettingsUpdate(BaseModel):
     leverage: Optional[float] = Field(default=None, ge=1, le=100)
     margin: Optional[str] = None
     signal_groups: Optional[list[str]] = None
+    signal_preferences: Optional[dict[str, list[str]]] = None
 
 
 class PaymentClaim(BaseModel):
@@ -508,12 +511,17 @@ LIMIT 1
 
 
 def demo_profile(user: dict) -> dict:
+    pilot = signal_preferences.enabled()
+    with demo_signal_preferences_lock:
+        selection = demo_signal_preferences.get(int(user["id"])) if pilot else None
     return {
         "telegram_user_id": int(user["id"]),
         "first_name": user.get("first_name", "Trader"),
         "language": normalize_language(user.get("language_code")),
         "deposit": 400.0,
         "signal_groups": None,
+        "signal_direction_pilot": pilot,
+        "signal_preferences": selection,
         "signal_markets": list(signal_markets.SIGNAL_SYMBOLS),
         "bingx_account": {"connected": False},
         "risk_pct": 1.0,
@@ -763,9 +771,13 @@ def me(x_telegram_init_data: str = Header(default="")):
             except accounts.AccountUnavailable:
                 balance_unavailable = True
         selected_groups = groups.load_groups(connection, user_id)
+        pilot = signal_preferences.enabled()
+        selection = signal_preferences.load(connection, user_id) if pilot else None
     return {
         "telegram_user_id": user_id,
         "signal_groups": selected_groups,
+        "signal_direction_pilot": pilot,
+        "signal_preferences": selection,
         "signal_markets": list(signal_markets.SIGNAL_SYMBOLS),
         "bingx_account": {**account, "unavailable": balance_unavailable},
         "first_name": user.get("first_name", "Trader"),
@@ -800,10 +812,26 @@ def update_settings(payload: SettingsUpdate, x_telegram_init_data: str = Header(
             groups.validate_groups(payload.signal_groups)
         except ValueError:
             raise HTTPException(422, 'Invalid coin groups') from None
+    set_direction_preferences = 'signal_preferences' in payload.model_fields_set
+    selection = None
+    if set_direction_preferences:
+        if not signal_preferences.enabled():
+            raise HTTPException(404, "Direction pilot is not enabled")
+        try:
+            selection = signal_preferences.validate(payload.signal_preferences)
+        except ValueError:
+            raise HTTPException(422, "Invalid signal preferences") from None
+    result = {"ok": True, "signal_preferences": selection} if set_direction_preferences else {"ok": True}
     if not DATABASE_URL:
-        return {"ok": True}
+        if set_direction_preferences:
+            with demo_signal_preferences_lock:
+                if selection is None:
+                    demo_signal_preferences.pop(int(user["id"]), None)
+                else:
+                    demo_signal_preferences[int(user["id"])] = selection
+        return result
 
-    updates = payload.model_dump(exclude_none=True)
+    updates = payload.model_dump(exclude_none=True, exclude={'signal_preferences'})
     if 'signal_groups' in payload.model_fields_set:
         try:
             updates['signal_groups'] = groups.validate_groups(payload.signal_groups)
@@ -811,9 +839,13 @@ def update_settings(payload: SettingsUpdate, x_telegram_init_data: str = Header(
             raise HTTPException(422, 'Invalid coin groups') from None
         from psycopg.types.json import Jsonb
         updates['signal_groups'] = Jsonb(updates['signal_groups']) if updates['signal_groups'] is not None else None
+    if set_direction_preferences:
+        from psycopg.types.json import Jsonb
+        updates['signal_preferences'] = Jsonb(selection) if selection is not None else None
     if not updates:
         return {"ok": True}
-    columns = {"leverage": "leverage", **{key: key for key in ("language", "deposit", "risk_pct", "margin", "signal_groups")}}
+    columns = {key: key for key in ("language", "deposit", "risk_pct", "leverage", "margin",
+                                    "signal_groups", "signal_preferences")}
     if 'deposit' in updates:
         with db() as connection:
             if accounts.account_status(connection, int(user['id']))['connected']:
@@ -830,7 +862,7 @@ def update_settings(payload: SettingsUpdate, x_telegram_init_data: str = Header(
             (*values, int(user["id"])),
         )
         connection.commit()
-    return {"ok": True}
+    return result
 
 
 def _notify_referral_admins(user: dict, bingx_uid: str) -> None:
