@@ -633,7 +633,7 @@ async def _send_plan_and_record(message: types.Message, plan: dict, deposit: flo
         lang=lang,
     )
     signal_id = await _save_plan_signal(plan, symbol, side, _conf(plan), source="manual")
-    if plan.get("strategy") and not signal_id:
+    if not signal_id and core_plan.requires_saved_signal(plan):
         return False
     if signal_id:
         st.grant_signal_access(message.from_user.id, signal_id)
@@ -772,7 +772,7 @@ async def _run_digest(chat_id, settings, lang, *, status_msg=None, detail_limit=
                 lang=lang,
             )
             signal_id = await _save_plan_signal(plan, plan.get("symbol", ""), side, _conf(plan), source="manual")
-            if plan.get("strategy") and not signal_id:
+            if not signal_id and core_plan.requires_saved_signal(plan):
                 continue
             if signal_id and user_id:
                 st.grant_signal_access(user_id, signal_id)
@@ -980,6 +980,7 @@ async def main():
         logger.warning("set_my_commands failed")
     await _set_panel_menu(lang="en")
     logger.info("UCB_TRADING_BOT starting")
+    logger.info("BTC signal profile=%s", core_plan.btc_signal_profile())
     t1 = asyncio.create_task(account_tracker_loop())
     t2 = asyncio.create_task(plan_scanner_loop())
     t3 = asyncio.create_task(listing_watcher_loop())

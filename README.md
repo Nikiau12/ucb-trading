@@ -62,6 +62,25 @@ funding; future profitability is not established. Adding a pair requires an
 explicit profile in the registry and a test of its path through the scanner
 and `/plan`. Historical trade state and links are not rewritten.
 
+The BTC short profile `btc-4h-breakdown-stop-v1` is off by default.
+`BINGX_BTC_SIGNAL_MODE=breakdown-only` replaces both old BTC directions for new
+signals from the worker, `/plan`, `/scan` and `/digest`. Without a valid short,
+it publishes nothing for BTC. Old drafts cannot be sent in this mode; saved
+signals keep their original lifecycle. ETH, SOL, DOT and SUI are unaffected.
+The separate test option `BINGX_BTC_SHORT_PROFILE=btc-4h-breakdown-stop-v1`
+only replaces the short side when the new mode is unset. An invalid non-empty
+mode blocks new BTC plans rather than falling back silently.
+
+The breakdown rule uses only closed bars: a 4H close below the
+previous 20-bar low by 0.10 prior ATR, with 1D EMA20 below EMA50. The signal
+waits for a fresh price touch one tick below the confirming low, expires at
+the next 4H boundary and retains the standard expiry, duplicate and
+liquidity checks. Stop distance is 2 ATR, targets are 1.25R and 2.25R, half
+is modeled at TP1 and max hold is 96 hours. Only a signal is created, not an
+exchange order. This pending-entry variant is **not** the historical
+next-open replay and does not inherit its returns. Do not infer live
+readiness from the opt-in integration or the 4H-only delivery model.
+
 ### Telegram Mini App
 
 The Mini App provides:
