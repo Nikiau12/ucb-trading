@@ -1,24 +1,49 @@
 """Route new signals to explicit per-market profiles without changing research.
 
-BTC, ETH and SOL still use the existing group adapter. DOT and SUI use the
-exact L1 signal rule from the frozen BingX comparison, without a fallback to
-the old L1 rule. The usual BingX publication and sizing checks still apply.
+BTC, ETH and SOL default to the existing group adapter. BTC can instead use
+only the new breakdown rule, with no fallback to either legacy direction.
+DOT and SUI use the frozen L1 signal rule. The usual BingX publication and
+sizing checks still apply.
 """
 from __future__ import annotations
 
 import logging
+import os
 import time
 
 from evaluation import sector_entries as entries
 from evaluation.sector_data import FOUR_HOURS, digest
 from miniapp.signal_markets import GROUP_RULES, L1_TWO_CLOSE, pair_symbol, profile_for
-from trading import group_plan, l1_two_close
+from trading import btc_breakdown, btc_breakdown_plan, group_plan, l1_two_close
 from trading.trade_plan import last_price_from_snapshot, normalize_for_contract, plan_payload_errors
 
 
 VERSION = "bingx-five-markets-v1"
 L1_VERSION = "l1-bingx-two-close-v1"
+BTC_SIGNAL_MODE_ENV = "BINGX_BTC_SIGNAL_MODE"
+BTC_BREAKDOWN_ONLY = "breakdown-only"
 logger = logging.getLogger(__name__)
+
+
+def _btc_breakdown_enabled():
+    return os.environ.get(btc_breakdown.ENABLE_ENV) == btc_breakdown.VERSION
+
+
+def _btc_signal_mode(symbol):
+    return os.environ.get(BTC_SIGNAL_MODE_ENV, "") if symbol == btc_breakdown.SYMBOL else ""
+
+
+def requires_saved_signal(plan):
+    """Do not show an untracked trade, even for a legacy BTC draft with no tags."""
+    return bool(plan.get("strategy") or _btc_signal_mode(pair_symbol(plan.get("symbol"))))
+
+
+def btc_signal_profile():
+    """Report the startup profile without exposing environment values."""
+    mode = _btc_signal_mode(btc_breakdown.SYMBOL)
+    if mode:
+        return f"{btc_breakdown.VERSION}:breakdown-only" if mode == BTC_BREAKDOWN_ONLY else "blocked-invalid-mode"
+    return f"{btc_breakdown.VERSION}:legacy-long" if _btc_breakdown_enabled() else "legacy-group"
 
 
 def _skip(symbol, reason, strategy=None, **details):
@@ -131,6 +156,15 @@ def make_plan(snapshot, deposit, risk_pct, lev, margin, *, now=None, markets=Non
     profile = profile_for(symbol)
     options = dict(now=now, markets=markets, market_checks=market_checks)
     if profile == GROUP_RULES:
+        mode = _btc_signal_mode(symbol)
+        if mode == BTC_BREAKDOWN_ONLY:
+            return btc_breakdown_plan.make_plan(
+                snapshot, deposit, risk_pct, lev, margin, allow_legacy_long=False, **options,
+            )
+        if mode:
+            return _skip(symbol, "btc_signal_mode_invalid")
+        if symbol == btc_breakdown.SYMBOL and _btc_breakdown_enabled():
+            return btc_breakdown_plan.make_plan(snapshot, deposit, risk_pct, lev, margin, **options)
         return group_plan.make_plan(snapshot, deposit, risk_pct, lev, margin, **options)
     if profile == L1_TWO_CLOSE:
         return _l1_plan(snapshot, symbol, deposit, risk_pct, lev, margin, **options)
@@ -138,11 +172,22 @@ def make_plan(snapshot, deposit, risk_pct, lev, margin, *, now=None, markets=Non
 
 
 def prepare_for_publication(plan):
-    profile = profile_for(plan.get("symbol"))
+    symbol = pair_symbol(plan.get("symbol"))
+    profile = profile_for(symbol)
     if profile not in {GROUP_RULES, L1_TWO_CLOSE}:
         return None
+    strategy = plan.get("strategy") or {}
+    mode = _btc_signal_mode(symbol)
+    breakdown = strategy.get("version") == btc_breakdown.VERSION or strategy.get("family") == btc_breakdown.FAMILY
+    if mode and (mode != BTC_BREAKDOWN_ONLY or not breakdown):
+        return None
+    if breakdown:
+        if (symbol != btc_breakdown.SYMBOL or (mode != BTC_BREAKDOWN_ONLY and not _btc_breakdown_enabled())
+                or strategy.get("version") != btc_breakdown.VERSION or strategy.get("family") != btc_breakdown.FAMILY
+                or (plan.get("primary") or {}).get("side") != "short"):
+            return None
+        return btc_breakdown_plan.prepare_for_publication(plan)
     if profile == L1_TWO_CLOSE:
-        strategy = plan.get("strategy") or {}
         if strategy.get("version") != L1_VERSION or strategy.get("family") != L1_TWO_CLOSE:
             return None
     return group_plan.prepare_for_publication(plan)

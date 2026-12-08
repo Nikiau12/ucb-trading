@@ -49,6 +49,7 @@ JOURNAL_WARNINGS = {
 GROUP_SKIP_COPY = {
     "ru": {
         "long": "Лонг", "short": "Шорт",
+        "btc_long_disabled": "этот профиль BTC выдаёт только шорты",
         "daily_regime": "1Д: рыночный режим не подходит",
         "relative_strength_btc": "1Д: сила относительно BTC не подходит",
         "relative_strength_subtype": "1Д: сила относительно ориентира группы не подходит",
@@ -67,6 +68,7 @@ GROUP_SKIP_COPY = {
     },
     "en": {
         "long": "Long", "short": "Short",
+        "btc_long_disabled": "this BTC profile only issues short signals",
         "daily_regime": "1D: market regime does not qualify",
         "relative_strength_btc": "1D: strength versus BTC does not qualify",
         "relative_strength_subtype": "1D: strength versus the group benchmark does not qualify",
@@ -85,6 +87,7 @@ GROUP_SKIP_COPY = {
     },
     "de": {
         "long": "Long", "short": "Short",
+        "btc_long_disabled": "dieses BTC-Profil gibt nur Short-Signale aus",
         "daily_regime": "1D: Marktregime passt nicht",
         "relative_strength_btc": "1D: Stärke gegenüber BTC passt nicht",
         "relative_strength_subtype": "1D: Stärke gegenüber der Gruppenreferenz passt nicht",
@@ -103,6 +106,7 @@ GROUP_SKIP_COPY = {
     },
     "fr": {
         "long": "Long", "short": "Short",
+        "btc_long_disabled": "ce profil BTC émet uniquement des signaux vendeurs",
         "daily_regime": "1J : régime de marché non conforme",
         "relative_strength_btc": "1J : force relative au BTC non conforme",
         "relative_strength_subtype": "1J : force relative à la référence du groupe non conforme",
@@ -121,6 +125,7 @@ GROUP_SKIP_COPY = {
     },
     "es": {
         "long": "Long", "short": "Short",
+        "btc_long_disabled": "este perfil de BTC solo emite señales de venta en corto",
         "daily_regime": "1D: el régimen de mercado no cumple las reglas",
         "relative_strength_btc": "1D: la fuerza frente a BTC no cumple las reglas",
         "relative_strength_subtype": "1D: la fuerza frente a la referencia del grupo no cumple las reglas",

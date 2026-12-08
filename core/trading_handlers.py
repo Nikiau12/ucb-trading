@@ -81,7 +81,7 @@ def bind_trading_handlers(router: Router, services) -> SimpleNamespace:
                     plan, symbol, side, services._conf(plan), deposit, risk_pct, lev, lang=lang,
                 )
                 signal_id = await services._save_plan_signal(plan, symbol, side, services._conf(plan), source="manual")
-                if plan.get("strategy") and not signal_id:
+                if not signal_id and services.core_plan.requires_saved_signal(plan):
                     # Never display executable levels without a persisted,
                     # trackable signal (including an existing open-trade lock).
                     side = "SKIP"
