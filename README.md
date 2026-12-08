@@ -71,6 +71,14 @@ The separate test option `BINGX_BTC_SHORT_PROFILE=btc-4h-breakdown-stop-v1`
 only replaces the short side when the new mode is unset. An invalid non-empty
 mode blocks new BTC plans rather than falling back silently.
 
+`BINGX_BTC_SIGNAL_MODE=breakdown-with-personal-long` keeps those same shorts
+and adds the existing BTC 4H/1D group long rule **only** to personal scanner
+alerts when `UCB_DIRECTION_PILOT=1`. Only users who saved BTC under Longs can
+receive the new alerts. The legacy feed and manual commands still use the
+breakdown-short profile. The long is a setup idea, not a validated return
+forecast or an order. Revert to `breakdown-only` to stop new personal BTC
+long alerts without changing tracking for signals already sent.
+
 The breakdown rule uses only closed bars: a 4H close below the
 previous 20-bar low by 0.10 prior ATR, with 1D EMA20 below EMA50. The signal
 waits for a fresh price touch one tick below the confirming low, expires at

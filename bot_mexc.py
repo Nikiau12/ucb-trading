@@ -610,7 +610,7 @@ async def _save_plan_signal(plan, symbol, side, confidence, *, source):
         return None
 
     def persist():
-        checked = core_plan.prepare_for_publication(plan)
+        checked = core_plan.prepare_for_publication(plan, source=source)
         if checked is None:
             return None
         plan.update(checked)
