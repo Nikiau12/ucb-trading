@@ -11,6 +11,7 @@ else:  # Railway runs the Mini App with miniapp/ as the root.
 
 GROUP_RULES = "current_group"
 L1_TWO_CLOSE = "btc_relative_two_close_confirmation"
+PERSONAL_SCANNER_SOURCE = "personal_scanner"
 SIGNAL_PROFILES = MappingProxyType({
     "BTC_USDT": GROUP_RULES,
     "ETH_USDT": GROUP_RULES,

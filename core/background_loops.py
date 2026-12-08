@@ -7,9 +7,143 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from uuid import uuid4
 
-from miniapp.signal_markets import SIGNAL_SYMBOLS, profile_for
+from miniapp import signal_preferences
+from miniapp.signal_markets import PERSONAL_SCANNER_SOURCE, SIGNAL_SYMBOLS, profile_for
 from trading.scan_diagnostics import summarize_scan
 from trading import group_shadow
+
+
+async def _render_scanner_alert(services, loop, plan, symbol, side, confidence, user_id):
+    balance_unavailable = False
+    connected_balance = None
+    try:
+        connected_balance = await loop.run_in_executor(None, services.st.refresh_user_balance, user_id)
+    except Exception:
+        balance_unavailable = True
+    settings = services.st.get_user_settings(user_id)
+    try:
+        saved_deposit = float(settings.get("deposit"))
+    except (TypeError, ValueError):
+        saved_deposit = 0
+    if connected_balance is not None:
+        saved_deposit = float(connected_balance)
+    if not math.isfinite(saved_deposit):
+        saved_deposit = 0
+    lang = services.get_lang(user_id)
+    if balance_unavailable or saved_deposit <= 0:
+        text = services.render_unpriced_signal(
+            plan, lang, empty_balance=connected_balance == 0,
+            no_deposit=not balance_unavailable and connected_balance is None,
+        )
+    else:
+        text = services.render_auto_alert(
+            plan, symbol, side.upper(), confidence, deposit=saved_deposit,
+            risk_pct=settings.get("risk_pct", services.TRADE_CFG["default_risk_pct"]),
+            leverage=settings.get("lev", services.TRADE_CFG["default_lev"]), lang=lang,
+        )
+    return text, lang
+
+
+async def _send_scanner_alert(services, loop, plan, symbol, side, confidence, chat_id, signal_id, *, personal):
+    try:
+        user_id = int(chat_id)
+    except (TypeError, ValueError):
+        return False
+    claimed = sent = False
+    try:
+        if not await loop.run_in_executor(None, services.st.user_accepts_signal, user_id, symbol, side, personal):
+            return False
+        if personal:
+            claimed = await loop.run_in_executor(None, services.st.claim_personal_scan_delivery, user_id, signal_id)
+            if not claimed:
+                return False
+        alert, lang = await _render_scanner_alert(services, loop, plan, symbol, side, confidence, user_id)
+        if signal_preferences.enabled() and not await loop.run_in_executor(
+            None, services.st.user_accepts_signal, user_id, symbol, side, personal,
+        ):
+            return False
+        alert = services._with_signal_identity(alert, signal_id, symbol, side, lang)
+        sent = bool(await services.notifier.send_message_to_user(
+            chat_id, alert, reply_markup=services._alert_keyboard(signal_id, lang),
+        ))
+        if sent and not personal:
+            services.st.grant_signal_access(user_id, signal_id)
+        return sent
+    except Exception as exc:
+        if not personal:
+            raise
+        services.logger.warning("personal scanner delivery failed signal_id=%s error=%s", signal_id, type(exc).__name__)
+        return False
+    finally:
+        if claimed:
+            await loop.run_in_executor(None, services.st.finish_personal_scan_delivery, user_id, signal_id, sent)
+
+
+async def _scan_setup_batch(services, loop, now, decision_time, batch, recipients, demand, universe_size):
+    personal = demand is not None
+    scan_options = {"directions": demand} if personal else {}
+    results = await loop.run_in_executor(
+        None, lambda: services.sc.scan_all(
+            batch, deposit=1000,  # Reference only; users choose their own size.
+            risk_pct=services.TRADE_CFG["default_risk_pct"],
+            lev=services.TRADE_CFG["default_lev"],
+            margin=services.TRADE_CFG["default_margin"],
+            workers=min(2, services.SCAN_CFG["workers"]), **scan_options,
+        ),
+    ) if batch else []
+    rate_limited = any(row.get("error_code") == 100410 for row in results)
+    budget = await loop.run_in_executor(
+        None, lambda: services.st.scanner_budget_counts(decision_time, now=now)
+    ) if batch and not personal else (0, 0)
+    sent = persisted = 0
+    if not rate_limited and budget is not None:
+        for plan in services._rank_actionable_plans(results):
+            if not personal and (
+                budget[0] + persisted >= services.st.MAX_SCANNER_SIGNALS_PER_UTC_DAY
+                or budget[1] + persisted >= services.st.scanner_block_limit(
+                    decision_time, budget[0] + persisted, budget[1] + persisted,
+                )
+            ):
+                break
+            conf = services._conf(plan)
+            symbol = plan.get("symbol", "")
+            side = (plan.get("primary") or {}).get("side", "skip")
+            if personal:
+                if side not in demand.get(symbol, ()):
+                    continue
+            elif not services.st.should_send_alert(symbol, side, conf, plan):
+                continue
+            source = PERSONAL_SCANNER_SOURCE if personal else "scanner"
+            signal_id = await services._save_plan_signal(plan, symbol, side, conf, source=source)
+            if signal_id is None:
+                if plan.get("publication_error_code") == 100410:
+                    rate_limited = True
+                    break
+                continue
+            persisted += 1
+            delivered_count = 0
+            for chat_id in recipients:
+                if await _send_scanner_alert(
+                    services, loop, plan, symbol, side, conf, chat_id, signal_id, personal=personal,
+                ):
+                    delivered_count += 1
+            if services.st.should_persist_sent_marker(delivered_count):
+                if not personal:
+                    services.st.mark_sent(symbol, side, conf, plan)
+                sent += 1
+            await asyncio.sleep(0.5)
+    summary, decisions = summarize_scan(batch, results, strategy_version=services.core_plan.VERSION)
+    summary.update(alerts_sent=sent, signals_persisted=persisted, universe_size=universe_size,
+                   continuous_batch=True, rate_limited=rate_limited)
+    if personal:
+        summary["requested_directions"] = demand
+        summary["delivery_scope"] = "personal"
+    journal_saved = await loop.run_in_executor(
+        None, services.st.record_scan_run, uuid4().hex, now, summary, decisions,
+    )
+    summary["journal_saved"] = journal_saved
+    healthy = summary["failed"] == 0 and journal_saved and budget is not None and not rate_limited
+    return summary, healthy
 
 
 def bind_background_loops(services) -> SimpleNamespace:
@@ -78,120 +212,52 @@ def bind_background_loops(services) -> SimpleNamespace:
                     await asyncio.sleep(30)
                     continue
                 scan_started_at = time.monotonic()
-                scan_id = uuid4().hex
                 try:
                     if last_recipient_refresh is None or scan_started_at - last_recipient_refresh >= 600:
                         services.refresh_recipients()
                         last_recipient_refresh = scan_started_at
                     loop = asyncio.get_running_loop()
-                    symbols = list(SIGNAL_SYMBOLS)
-                    cursor %= len(symbols)
-                    batch = symbols[cursor:cursor + batch_size]
-                    cursor = 0 if cursor + len(batch) >= len(symbols) else cursor + len(batch)
-                    results = await loop.run_in_executor(
-                        None,
-                        lambda: services.sc.scan_all(
-                            batch,
-                            deposit=1000,  # reference only; users choose their own size
-                            risk_pct=services.TRADE_CFG["default_risk_pct"],
-                            lev=services.TRADE_CFG["default_lev"],
-                            margin=services.TRADE_CFG["default_margin"],
-                            workers=min(2, services.SCAN_CFG["workers"]),
-                        ),
-                    )
-                    rate_limited = any(row.get("error_code") == 100410 for row in results)
-                    if rate_limited:
-                        rate_limit_until = time.monotonic() + 15 * 60
-                        services.logger.warning("plan scanner BingX rate limit; paused for 15 minutes")
-                    budget = await loop.run_in_executor(
-                        None, lambda: services.st.scanner_budget_counts(decision_time, now=now)
-                    )
-                    sent = persisted = 0
-                    if not rate_limited and budget is not None:
-                        for plan in services._rank_actionable_plans(results):
-                            if (budget[0] + persisted >= services.st.MAX_SCANNER_SIGNALS_PER_UTC_DAY
-                                    or budget[1] + persisted >= services.st.scanner_block_limit(
-                                        decision_time, budget[0] + persisted, budget[1] + persisted)):
-                                break
-                            conf = services._conf(plan)
-                            symbol = plan.get("symbol", "")
-                            side = (plan.get("primary") or {}).get("side", "skip")
-                            if not services.st.should_send_alert(symbol, side, conf, plan):
-                                continue
-                            signal_id = await services._save_plan_signal(plan, symbol, side, conf, source="scanner")
-                            if signal_id is None:
-                                if plan.get("publication_error_code") == 100410:
-                                    rate_limit_until = time.monotonic() + 15 * 60
-                                    services.logger.warning("plan scanner publication rate limited; paused for 15 minutes")
-                                    break
-                                continue
-                            persisted += 1
-                            delivered_count = 0
-                            for chat_id in list(services.notifier.active_users):
-                                try:
-                                    user_id = int(chat_id)
-                                except (TypeError, ValueError):
-                                    continue
-                                if not services.st.user_accepts_symbol(user_id, symbol):
-                                    continue
-                                balance_unavailable = False
-                                connected_balance = None
-                                try:
-                                    connected_balance = await loop.run_in_executor(None, services.st.refresh_user_balance, user_id)
-                                except Exception:
-                                    balance_unavailable = True
-                                settings = services.st.get_user_settings(user_id)
-                                saved_deposit = settings.get("deposit")
-                                try:
-                                    saved_deposit = float(saved_deposit)
-                                except (TypeError, ValueError):
-                                    saved_deposit = 0
-                                if connected_balance is not None:
-                                    saved_deposit = float(connected_balance)
-                                if not math.isfinite(saved_deposit):
-                                    saved_deposit = 0
-                                lang = services.get_lang(user_id)
-                                if balance_unavailable or saved_deposit <= 0:
-                                    alert = services.render_unpriced_signal(
-                                        plan, lang, empty_balance=connected_balance == 0,
-                                        no_deposit=not balance_unavailable and connected_balance is None,
-                                    )
-                                else:
-                                    alert = services.render_auto_alert(
-                                        plan, symbol, side.upper(), conf,
-                                        deposit=saved_deposit,
-                                        risk_pct=settings.get("risk_pct", services.TRADE_CFG["default_risk_pct"]),
-                                        leverage=settings.get("lev", services.TRADE_CFG["default_lev"]),
-                                        lang=lang,
-                                    )
-                                alert = services._with_signal_identity(
-                                    alert, signal_id, symbol, side, services.get_lang(user_id),
-                                )
-                                if await services.notifier.send_message_to_user(
-                                    chat_id,
-                                    alert,
-                                    reply_markup=services._alert_keyboard(signal_id, services.get_lang(user_id)),
-                                ):
-                                    delivered_count += 1
-                                    services.st.grant_signal_access(user_id, signal_id)
-                            if services.st.should_persist_sent_marker(delivered_count):
-                                services.st.mark_sent(symbol, side, conf, plan)
-                                sent += 1
-                            await asyncio.sleep(0.5)
-                    services.logger.info("plan scanner continuous batch: scanned=%s alerts=%s cursor=%s/%s",
-                                         len(results), sent, cursor, len(symbols))
-                    summary, decisions = summarize_scan(batch, results, strategy_version=services.core_plan.VERSION)
-                    summary.update(alerts_sent=sent, signals_persisted=persisted,
-                                   universe_size=len(symbols), continuous_batch=True,
-                                   rate_limited=rate_limited or time.monotonic() < rate_limit_until)
-                    journal_saved = await loop.run_in_executor(
-                        None, services.st.record_scan_run, scan_id, now, summary, decisions,
-                    )
-                    summary["journal_saved"] = journal_saved
+                    pilot_on = signal_preferences.enabled()
+                    active_users = tuple(services.notifier.active_users)
+                    if pilot_on:
+                        legacy, personal, demand = await loop.run_in_executor(
+                            None, services.st.load_scanner_scopes, active_users,
+                        )
+                    else:
+                        legacy, personal, demand = active_users, (), {}
+                    batch_specs = []
+                    if legacy or not pilot_on:
+                        count = len(SIGNAL_SYMBOLS)
+                        cursor = cursor % count if count else 0
+                        batch = list(SIGNAL_SYMBOLS[cursor:cursor + batch_size])
+                        cursor = 0 if cursor + len(batch) >= count else cursor + len(batch)
+                        batch_specs.append((batch, legacy, None, count))
+                    if pilot_on and (personal or not batch_specs):
+                        batch_specs.append((list(demand), personal, demand, len(demand)))
+                    scopes = []
+                    healthy = True
+                    for batch, recipients, requested, universe_size in batch_specs:
+                        summary, ok = await _scan_setup_batch(
+                            services, loop, now, decision_time, batch, recipients, requested, universe_size,
+                        )
+                        scopes.append(summary)
+                        healthy = healthy and ok
+                        services.logger.info("plan scanner continuous batch: scanned=%s alerts=%s scope=%s",
+                                             summary["requested"], summary["alerts_sent"],
+                                             "legacy" if requested is None else "personal")
+                        if summary["rate_limited"]:
+                            rate_limit_until = time.monotonic() + 15 * 60
+                            services.logger.warning("plan scanner BingX rate limit; paused for 15 minutes")
+                            break
+                    details = scopes[0] if len(scopes) == 1 else {
+                        **scopes[0], "personal_scan": scopes[1],
+                        "alerts_sent": sum(scope["alerts_sent"] for scope in scopes),
+                        "signals_persisted": sum(scope["signals_persisted"] for scope in scopes),
+                        "rate_limited": any(scope["rate_limited"] for scope in scopes),
+                    }
                     services.st.record_runtime_health(
-                        "plan_scanner", success=summary["failed"] == 0 and journal_saved
-                        and budget is not None and not summary["rate_limited"],
-                        duration_seconds=time.monotonic() - scan_started_at, details=summary,
+                        "plan_scanner", success=healthy,
+                        duration_seconds=time.monotonic() - scan_started_at, details=details,
                     )
                 except Exception as e:
                     services.st.record_runtime_health(

@@ -14,7 +14,8 @@ import time
 from evaluation import sector_entries as entries
 from evaluation.sector_data import FOUR_HOURS, digest
 from miniapp.signal_markets import GROUP_RULES, L1_TWO_CLOSE, pair_symbol, profile_for
-from trading import btc_breakdown, btc_breakdown_plan, group_plan, l1_two_close
+from miniapp.signal_preferences import PILOT_SYMBOLS, SIDES
+from trading import btc_breakdown, btc_breakdown_plan, directional_group_scan, group_plan, l1_two_close
 from trading.trade_plan import last_price_from_snapshot, normalize_for_contract, plan_payload_errors
 
 
@@ -169,6 +170,34 @@ def make_plan(snapshot, deposit, risk_pct, lev, margin, *, now=None, markets=Non
     if profile == L1_TWO_CLOSE:
         return _l1_plan(snapshot, symbol, deposit, risk_pct, lev, margin, **options)
     return _skip(symbol, "outside_active_markets")
+
+
+def requested_scan_sides(symbol, requested):
+    """Intersect subscription demand with the existing market profile."""
+    symbol = pair_symbol(symbol)
+    if symbol not in PILOT_SYMBOLS:
+        return ()
+    mode = _btc_signal_mode(symbol)
+    if mode == BTC_BREAKDOWN_ONLY:
+        return ("short",) if "short" in requested else ()
+    if mode:
+        return ()
+    return tuple(side for side in SIDES if side in requested)
+
+
+def make_requested_scan_plan(snapshot, deposit, risk_pct, lev, margin, *, requested_side, now=None):
+    """Resolve one side without letting demand for the other side affect it."""
+    symbol = pair_symbol(snapshot.get("symbol"))
+    if requested_side not in requested_scan_sides(symbol, (requested_side,)):
+        return _skip(symbol, "group_no_setup:direction_not_enabled")
+    if requested_side == "short" and symbol == btc_breakdown.SYMBOL and (
+        _btc_signal_mode(symbol) == BTC_BREAKDOWN_ONLY or _btc_breakdown_enabled()
+    ):
+        return btc_breakdown_plan.make_plan(
+            snapshot, deposit, risk_pct, lev, margin, now=now, market_checks=False,
+            allow_legacy_long=False,
+        )
+    return directional_group_scan.make_plan(snapshot, requested_side, deposit, risk_pct, lev, margin, now=now)
 
 
 def prepare_for_publication(plan):

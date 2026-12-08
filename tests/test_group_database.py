@@ -34,7 +34,9 @@ def database(monkeypatch):
         with psycopg.connect(scoped) as conn:
             conn.execute("CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, applied_at TIMESTAMPTZ DEFAULT NOW())")
             for path in sorted(schema.MIGRATIONS_DIR.glob("*.sql")):
-                if path.name.startswith("012_"):
+                if path.name.startswith(("012_", "018_")):
+                    # The new personal index depends on strategy_metadata.
+                    # Apply both in order after seeding a pre-metadata trade.
                     continue
                 for statement in schema._statements(path.read_text()):
                     conn.execute(statement)
