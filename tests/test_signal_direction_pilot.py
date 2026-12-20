@@ -187,7 +187,7 @@ def run_scan(monkeypatch, candidates, users, expected_directions, scan_impl=None
         TRADE_CFG={"default_risk_pct": 1, "default_lev": 10, "default_margin": "cross"},
         SCAN_CFG={"workers": 1}, _rank_actionable_plans=lambda ps: ps,
         _conf=lambda _: .8, _save_plan_signal=save_plan,
-        notifier=SimpleNamespace(active_users=tuple(map(str, users)), send_message_to_user=send),
+        notifier=SimpleNamespace(active_users=tuple(map(str, users)), paused_users=set(), send_message_to_user=send),
         render_unpriced_signal=lambda *_args, **_kwargs: "test signal",
         get_lang=lambda _: "ru", _with_signal_identity=lambda text, *_: text,
         _alert_keyboard=lambda signal_id, _: signal_id,

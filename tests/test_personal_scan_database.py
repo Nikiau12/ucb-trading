@@ -53,6 +53,58 @@ def deliver(uid, sid):
     assert state.finish_personal_scan_delivery(uid, sid, True)
 
 
+@pytest.mark.parametrize("first", ["scanner", PERSONAL_SCANNER_SOURCE, "concurrent"])
+def test_same_sol_decision_in_both_scopes(database, monkeypatch, first):
+    url, _ = database
+    monkeypatch.setenv("UCB_DIRECTION_PILOT", "1")
+    symbol = "SOL_USDT"
+    plan = idea(symbol, "long", key="same-sol-long")
+    with psycopg.connect(url) as conn:
+        prefs(conn, A, long=[symbol])
+        prefs(conn, C, long=[symbol])
+
+    def persist(source):
+        return state.save_signal(plan, symbol, "long", 1, source=source)
+
+    sources = ["scanner", PERSONAL_SCANNER_SOURCE]
+    if first == "concurrent":
+        with ThreadPoolExecutor(4) as pool:
+            shared, personal, again, reused = pool.map(persist, sources * 2)
+        assert bool(shared) != bool(again)
+        shared = shared or again
+        assert personal == reused
+    else:
+        if first == PERSONAL_SCANNER_SOURCE:
+            sources.reverse()
+        ids = {source: persist(source) for source in sources}
+        shared, personal = ids["scanner"], ids[PERSONAL_SCANNER_SOURCE]
+    assert shared and personal and shared != personal
+    assert persist("scanner") is None
+    assert persist("manual") == shared
+    assert save(plan) == personal
+    state.grant_signal_access(B, shared)
+    deliver(A, personal)
+    assert not state.claim_personal_scan_delivery(A, personal)
+    assert state.already_sent_personal(A, shared)
+    assert not state.already_sent_personal(B, shared)
+    # A recipient switching from legacy to personal must not get a second copy.
+    state.grant_signal_access(C, shared)
+    assert not state.claim_personal_scan_delivery(C, personal)
+    with psycopg.connect(url) as conn:
+        for uid, expected in ((A, personal), (B, shared), (C, shared)):
+            rows = conn.execute(miniapp.PAID_SIGNALS_SQL, (uid, [symbol], [])).fetchall()
+            assert [r[0] for r in rows] == [expected]
+        assert conn.execute(miniapp.REQUESTED_SIGNAL_SQL, (B, personal)).fetchone() is None
+        assert conn.execute("SELECT count(*) FROM signals WHERE symbol=%s", (symbol,)).fetchone() == (2,)
+        assert conn.execute("SELECT count(*) FROM signal_lifecycle WHERE signal_id IN (%s,%s)",
+                            (shared, personal)).fetchone() == (2,)
+        assert conn.execute("SELECT count(*) FROM user_trade_tracking").fetchone() == (0,)
+        for source in sources:
+            with pytest.raises(psycopg.errors.UniqueViolation), conn.transaction():
+                conn.execute("""INSERT INTO signals(symbol,side,confidence,source,strategy_metadata)
+                                VALUES (%s,'LONG',1,%s,%s)""", (symbol, source, Jsonb(plan["strategy"])))
+
+
 def test_two_shorts_and_a_long_get_separate_access_and_no_duplicate(database, monkeypatch):
     url, legacy = database
     monkeypatch.setenv("UCB_DIRECTION_PILOT", "1")

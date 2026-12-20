@@ -219,7 +219,10 @@ notifier = Notifier(
     access_manager=access_manager,
     paywall_formatter=_payment_paywall,
     trial_formatter=_trial_notice,
+    save_delivery_pause=st.set_delivery_pause,
 )
+
+
 def refresh_recipients() -> None:
     notifier.active_users.clear()
     notifier.active_users.update(st.load_alert_recipients(FREE_TRIAL_SIGNALS))
@@ -245,7 +248,23 @@ class PrivateChatMiddleware(BaseMiddleware):
                 except Exception:
                     logger.warning("private-chat reply failed")
             return None
+        # A fresh private message (including /start) restores write access.
+        # An old inline keyboard callback alone is not sufficient evidence.
+        if (isinstance(event, Message) and event.from_user and chat.id == event.from_user.id
+                and str(chat.id) in notifier.paused_users):
+            await notifier.set_delivery_pause(chat.id, None)
         return await handler(event, data)
+
+
+@router.my_chat_member()
+async def private_bot_membership(event: types.ChatMemberUpdated):
+    if not is_private_chat(event.chat.type) or event.new_chat_member.user.id != bot_instance.id:
+        return
+    status = event.new_chat_member.status
+    if status in ("kicked", "left"):
+        await notifier.set_delivery_pause(event.chat.id, "blocked")
+    elif status == "member":
+        await notifier.set_delivery_pause(event.chat.id, None)
 
 
 router.message.outer_middleware(PrivateChatMiddleware())
@@ -969,6 +988,7 @@ async def main():
     lock = hold_worker_lock(database_url)
     if lock is False:
         raise SystemExit(1)
+    notifier.paused_users.update(st.load_delivery_pauses())
     storage = PostgresFSMStorage(database_url) if database_url else MemoryStorage()
     dp = Dispatcher(storage=storage)
     dp.include_router(router)
