@@ -454,6 +454,13 @@ def subscription_fields(user_id: int | None = None, *, exact: bool = False) -> d
 
 
 PAID_SIGNALS_SQL = f"""
+WITH mine AS (
+    SELECT s.*
+    FROM signals s
+    JOIN user_signal_access a ON a.signal_id = s.id
+    WHERE a.telegram_user_id = %s
+      AND s.source NOT IN ('scanner', 'spike', 'smc', 'scalp')
+)
 SELECT id, symbol, side, confidence, price, entry, stop, tp1, tp2,
        price_unit, contract_size, vol_unit, min_vol, max_vol, max_leverage, min_notional,
        created_at, source, reason, regime, timeframe, strategy_metadata
@@ -461,19 +468,22 @@ FROM (
     SELECT id, symbol, side, confidence, price, entry, stop, tp1, tp2,
            price_unit, contract_size, vol_unit, min_vol, max_vol, max_leverage, min_notional,
            created_at, source, reason, regime, timeframe, strategy_metadata
-    FROM signals
+    FROM signals shared
     WHERE source = 'scanner'
       AND UPPER(symbol) ~ '(_USDT|/USDT)(:USDT)?$'
+      AND NOT EXISTS (
+          SELECT 1 FROM mine p
+          WHERE p.source = 'personal_scanner' AND p.symbol = shared.symbol AND p.side = shared.side
+            AND p.strategy_metadata->>'version' = shared.strategy_metadata->>'version'
+            AND p.strategy_metadata->>'decision_key' = shared.strategy_metadata->>'decision_key'
+      )
     UNION
     SELECT s.id, s.symbol, s.side, s.confidence, s.price, s.entry,
            s.stop, s.tp1, s.tp2, s.price_unit, s.contract_size, s.vol_unit,
            s.min_vol, s.max_vol, s.max_leverage, s.min_notional, s.created_at, s.source,
            s.reason, s.regime, s.timeframe, s.strategy_metadata
-    FROM signals s
-    JOIN user_signal_access a ON a.signal_id = s.id
-    WHERE a.telegram_user_id = %s
-      AND s.source NOT IN ('scanner', 'spike', 'smc', 'scalp')
-      AND UPPER(s.symbol) ~ '(_USDT|/USDT)(:USDT)?$'
+    FROM mine s
+    WHERE UPPER(s.symbol) ~ '(_USDT|/USDT)(:USDT)?$'
 ) history
 WHERE symbol = ANY(%s) OR id = ANY(%s)
 ORDER BY created_at DESC
@@ -750,7 +760,9 @@ def me(x_telegram_init_data: str = Header(default="")):
         cursor.execute(
             """
             SELECT p.language, p.deposit, p.risk_pct, p.leverage, p.margin,
-                   s.trial_used, s.paid_until, s.payment_status
+                   s.trial_used, s.paid_until, s.payment_status,
+                   EXISTS (SELECT 1 FROM telegram_delivery_pauses d
+                           WHERE d.telegram_user_id = p.telegram_user_id)
             FROM user_profiles p
             JOIN subscriptions s USING (telegram_user_id)
             WHERE p.telegram_user_id = %s
@@ -791,6 +803,7 @@ def me(x_telegram_init_data: str = Header(default="")):
         "has_paid_access": bool(row[6] and row[6] > datetime.now(timezone.utc)),
         "paid_until": row[6].isoformat() if row[6] else None,
         "payment_status": row[7],
+        "telegram_delivery_paused": row[8],
         "payment_wallet": PAYMENT_WALLET,
         "payment_network": PAYMENT_NETWORK,
         **scanner_status(),

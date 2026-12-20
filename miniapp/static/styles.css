@@ -102,6 +102,10 @@ button,select,input{font:inherit}button{cursor:pointer}.sr-only{position:absolut
 .payment-sheet{position:fixed;z-index:60;inset:0;display:flex;align-items:flex-end;justify-content:center;background:rgba(0,0,0,.55)}
 .payment-sheet[hidden]{display:none!important}
 .payment-sheet .payment-panel{width:min(560px,100%);margin:0;border-radius:16px 16px 0 0;padding-bottom:calc(18px + var(--safe-bottom))}
+#delivery-notice:not([hidden]){display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;margin:0 0 16px;padding:12px 14px;border:1px solid var(--line-strong);border-radius:var(--radius);background:var(--panel);font-size:14px;line-height:1.45}
+#delivery-notice span{flex:1 1 240px}
+#open-bot{padding:0 12px;min-height:44px;border-radius:8px;background:var(--blue-soft);color:var(--blue);font-weight:700}
+#open-bot[hidden],#delivery-notice[hidden]{display:none}
 .signal-preferences{margin:0 0 16px;border:1px solid var(--line-strong);border-radius:var(--radius);background:var(--panel)}
 .signal-preferences[hidden]{display:none}
 .signal-preferences>summary{padding:12px 14px;min-height:44px;font-weight:750;cursor:pointer}

@@ -281,6 +281,14 @@ const signalPreferencesCopy={
 const signalPreferenceKeys=['signalNotifications','signalPrefsHelp','signalPrefsLong','signalPrefsShort','signalPrefsReset','signalPrefsLegacy','signalPrefsActive','signalPrefsPaused','signalPrefsDirty','signalPrefsGroupNote'];
 for(const [lang,copy] of Object.entries(signalPreferencesCopy))signalPreferenceKeys.forEach((key,i)=>translations[lang][key]=copy[i]);
 const demoAccountPath='/api/bingx-demo-account';
+const deliveryCopy={
+  en:['Telegram notifications are paused. Unblock the bot if needed and send /start.','Open bot'],
+  ru:['Уведомления в Telegram приостановлены. Чтобы возобновить их, отправь боту /start. Если нужно, сначала разблокируй его.','Открыть бота'],
+  de:['Telegram-Benachrichtigungen sind pausiert. Entsperre den Bot bei Bedarf und sende /start.','Bot öffnen'],
+  fr:['Les notifications Telegram sont en pause. Débloque le bot si besoin et envoie /start.','Ouvrir le bot'],
+  es:['Las notificaciones de Telegram están en pausa. Desbloquea el bot si es necesario y envía /start.','Abrir el bot']
+};
+for(const [lang,[deliveryPaused,openBot]] of Object.entries(deliveryCopy))Object.assign(translations[lang],{deliveryPaused,openBot});
 let demoAccount=null,demoAction='',demoError='';
 let settingsDirty=false,settingsBusy=false,balanceBusy=false;
 let groupBusy=false,trackingBusy=false,accountBusy=false;
@@ -347,6 +355,8 @@ function renderProfile(){
   renderSignalPreferences();
   if(profile&&!groupBusy)activeGroups=profile.signal_groups??null;
   if(!profile)return;
+  $('#delivery-notice').hidden=!profile.telegram_delivery_paused;
+  $('#open-bot').hidden=!profile.bot_username;
   const set=(selector,value)=>{const node=$(selector);if(node)node.textContent=value;};
   set('#first-name',profile.first_name||'Trader');
   set('#deposit-metric',fmt(profile.deposit));
@@ -1121,10 +1131,12 @@ function showPaymentSuccess(until){
   const label=date&&!Number.isNaN(date.valueOf())?date.toLocaleDateString(language):'—';
   setPaymentState('open', label);
 }
-function requestPlan(){
+$('#open-bot').addEventListener('click',()=>openBotChat('resume'));
+function requestPlan(){openBotChat('plan');}
+function openBotChat(action){
   const username=profile?.bot_username;
   if(username){
-    const url=`https://t.me/${username}?start=plan`;
+    const url=`https://t.me/${username}?start=${action}`;
     if(tg?.openTelegramLink)tg.openTelegramLink(url);
     else window.open(url,'_blank','noopener');
     return;

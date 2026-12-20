@@ -652,6 +652,23 @@ def grant_signal_access(user_id: int, signal_id: int) -> None:
         logger.warning("signal access write failed: %s", type(exc).__name__)
 
 
+def already_sent_personal(user_id: int, signal_id: int) -> bool:
+    """Avoid replaying a personal alert after a user switches to the shared feed."""
+    if not _db_ready():
+        return False
+    with psycopg.connect(DATABASE_URL) as connection:
+        return connection.execute(
+            """SELECT 1 FROM signals shared
+               JOIN signals p ON p.symbol = shared.symbol AND p.side = shared.side
+                 AND p.strategy_metadata->>'version' = shared.strategy_metadata->>'version'
+                 AND p.strategy_metadata->>'decision_key' = shared.strategy_metadata->>'decision_key'
+               JOIN personal_scan_deliveries d ON d.signal_id = p.id
+               WHERE shared.id = %s AND p.source = 'personal_scanner'
+                 AND d.telegram_user_id = %s AND d.status IN ('claimed', 'sent')""",
+            (signal_id, user_id),
+        ).fetchone() is not None
+
+
 def claim_personal_scan_delivery(user_id, signal_id):
     if not (_db_ready() and signal_preferences.enabled()):
         return False
@@ -1163,6 +1180,30 @@ def mark_signal_update_delivery(
 def should_persist_sent_marker(delivered_count: int) -> bool:
     """A signal is sent only after at least one recipient actually got it."""
     return int(delivered_count) > 0
+
+
+def load_delivery_pauses() -> set[str]:
+    """Restore private Telegram restrictions when the polling worker starts."""
+    if not _db_ready():
+        return set()
+    with psycopg.connect(DATABASE_URL) as connection:
+        rows = connection.execute("SELECT telegram_user_id FROM telegram_delivery_pauses").fetchall()
+    return {str(row[0]) for row in rows}
+
+
+def set_delivery_pause(user_id: int, reason: Optional[str]) -> None:
+    if not _db_ready():
+        return
+    with psycopg.connect(DATABASE_URL) as connection:
+        if reason is None:
+            connection.execute("DELETE FROM telegram_delivery_pauses WHERE telegram_user_id = %s", (user_id,))
+        else:
+            connection.execute(
+                """INSERT INTO telegram_delivery_pauses (telegram_user_id, reason)
+                   VALUES (%s, %s) ON CONFLICT (telegram_user_id) DO UPDATE
+                   SET reason = EXCLUDED.reason, paused_at = NOW()""",
+                (user_id, reason),
+            )
 
 
 def load_alert_recipients(free_trial_signals: int) -> set[str]:

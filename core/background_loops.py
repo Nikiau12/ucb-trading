@@ -57,6 +57,10 @@ async def _send_scanner_alert(services, loop, plan, symbol, side, confidence, ch
             claimed = await loop.run_in_executor(None, services.st.claim_personal_scan_delivery, user_id, signal_id)
             if not claimed:
                 return False
+        elif (plan.get("strategy") or {}).get("decision_key") and await loop.run_in_executor(
+            None, services.st.already_sent_personal, user_id, signal_id,
+        ):
+            return False
         alert, lang = await _render_scanner_alert(services, loop, plan, symbol, side, confidence, user_id)
         if signal_preferences.enabled() and not await loop.run_in_executor(
             None, services.st.user_accepts_signal, user_id, symbol, side, personal,
@@ -70,9 +74,8 @@ async def _send_scanner_alert(services, loop, plan, symbol, side, confidence, ch
             services.st.grant_signal_access(user_id, signal_id)
         return sent
     except Exception as exc:
-        if not personal:
-            raise
-        services.logger.warning("personal scanner delivery failed signal_id=%s error=%s", signal_id, type(exc).__name__)
+        services.logger.warning("scanner delivery failed scope=%s signal_id=%s error=%s",
+                                "personal" if personal else "legacy", signal_id, type(exc).__name__)
         return False
     finally:
         if claimed:
@@ -95,7 +98,7 @@ async def _scan_setup_batch(services, loop, now, decision_time, batch, recipient
     budget = await loop.run_in_executor(
         None, lambda: services.st.scanner_budget_counts(decision_time, now=now)
     ) if batch and not personal else (0, 0)
-    sent = persisted = 0
+    sent = persisted = delivered = 0
     if not rate_limited and budget is not None:
         for plan in services._rank_actionable_plans(results):
             if not personal and (
@@ -123,10 +126,15 @@ async def _scan_setup_batch(services, loop, now, decision_time, batch, recipient
             persisted += 1
             delivered_count = 0
             for chat_id in recipients:
+                # Keep the shared feed running even if all its chats are paused.
+                # Skip before reserving a personal delivery or fetching a balance.
+                if str(chat_id) in services.notifier.paused_users:
+                    continue
                 if await _send_scanner_alert(
                     services, loop, plan, symbol, side, conf, chat_id, signal_id, personal=personal,
                 ):
                     delivered_count += 1
+            delivered += delivered_count
             if services.st.should_persist_sent_marker(delivered_count):
                 if not personal:
                     services.st.mark_sent(symbol, side, conf, plan)
@@ -134,6 +142,8 @@ async def _scan_setup_batch(services, loop, now, decision_time, batch, recipient
             await asyncio.sleep(0.5)
     summary, decisions = summarize_scan(batch, results, strategy_version=services.core_plan.VERSION)
     summary.update(alerts_sent=sent, signals_persisted=persisted, universe_size=universe_size,
+                   recipients=len(recipients), deliveries_sent=delivered,
+                   recipients_paused=sum(str(uid) in services.notifier.paused_users for uid in recipients),
                    continuous_batch=True, rate_limited=rate_limited)
     if personal:
         summary["requested_directions"] = demand

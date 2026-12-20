@@ -1,5 +1,5 @@
 from aiogram import Bot
-from aiogram.exceptions import TelegramRetryAfter
+from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter
 from core.config import ADMIN_CHAT_IDS
 from core.smart_engine import MTFVerdict
 import asyncio
@@ -68,12 +68,35 @@ class Notifier:
         access_manager=None,
         paywall_formatter=None,
         trial_formatter=None,
+        save_delivery_pause=None,
     ):
         self.bot = bot
         self.active_users = active_users if active_users is not None else set()
         self.access_manager = access_manager
         self.paywall_formatter = paywall_formatter
         self.trial_formatter = trial_formatter
+        self.paused_users = set()
+        self._save_delivery_pause = save_delivery_pause
+        self._pause_lock = asyncio.Lock()
+
+    async def set_delivery_pause(self, chat_id, reason=None):
+        """Pause only the private chat that refused delivery. Never change access."""
+        uid = str(chat_id)
+        if not uid.isdecimal() or int(uid) <= 0:
+            return
+        async with self._pause_lock:
+            if (uid in self.paused_users) == (reason is not None):
+                return
+            if reason is None:
+                self.paused_users.discard(uid)
+            else:
+                self.paused_users.add(uid)
+            if self._save_delivery_pause:
+                try:
+                    await asyncio.to_thread(self._save_delivery_pause, int(uid), reason)
+                except Exception as exc:
+                    logger.warning("telegram delivery state write failed error=%s", type(exc).__name__)
+            logger.info("telegram private delivery state=%s", reason or "resumed")
 
     def _t(self, key: str, lang: str = "ru") -> str:
         translated = _tr(lang, f"term_{str(key or '').lower()}")
@@ -107,6 +130,8 @@ class Notifier:
         for attempt in range(4):
             if delay:
                 await asyncio.sleep(delay)
+            if str(chat_id) in self.paused_users:
+                return False
             try:
                 await self.bot.send_message(
                     chat_id=chat_id,
@@ -115,28 +140,37 @@ class Notifier:
                     reply_markup=reply_markup,
                 )
                 return True
+            except TelegramForbiddenError as exc:
+                detail = exc.message.lower()
+                reason = "forbidden"
+                if "blocked by the user" in detail:
+                    reason = "blocked"
+                elif "deactivated" in detail:
+                    reason = "deactivated"
+                elif "initiate conversation" in detail:
+                    reason = "not_started"
+                logger.warning("telegram send refused error=TelegramForbiddenError reason=%s", reason)
+                await self.set_delivery_pause(chat_id, reason)
+                return False
             except TelegramRetryAfter as exc:
                 delay = float(getattr(exc, "retry_after", 1) or 1) + 0.1
                 logger.warning(
-                    "telegram flood control chat_id=%s retry_after=%s attempt=%s",
-                    chat_id,
+                    "telegram flood control retry_after=%s attempt=%s",
                     delay,
                     attempt + 1,
                 )
             except Exception as exc:
-                logger.warning(
-                    "telegram send failed chat_id=%s error=%s",
-                    chat_id,
-                    type(exc).__name__,
-                )
+                logger.warning("telegram send failed error=%s", type(exc).__name__)
                 return False
-        logger.warning("telegram send gave up after flood control chat_id=%s", chat_id)
+        logger.warning("telegram send gave up after flood control")
         return False
 
     async def send_message_to_user(self, chat_id, text: str, gated: bool = True, reply_markup=None) -> bool:
         """Send one alert. Trial credit is spent only after Telegram accepts it."""
+        if str(chat_id) in self.paused_users:
+            return False
         if not self.bot:
-            logger.info("notifier has no bot; message was not sent chat_id=%s", chat_id)
+            logger.info("notifier has no bot; message was not sent")
             return False
 
         mode = None

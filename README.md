@@ -99,6 +99,19 @@ strategies, manual commands and ongoing trade tracking are unchanged. To pause
 the feature without interrupting the lifecycle of sent ideas, turn off the
 flag on both services without rolling back the additive migration.
 
+Migration 019 keeps one shared decision for scanner and manual lookups and
+one independent personal decision. Count unique market ideas by strategy
+version and decision key across both scopes. Count deliveries using the
+recipient records. A paid user who received the personal alert sees that
+card once in the regular feed.
+
+The polling worker pauses private Telegram delivery on a forbidden response
+or a block event. It restores pauses on restart and clears them on unblock
+or a new private message such as `/start`. The Mini App shows a recovery link
+while delivery is paused. Scanning, eligibility and trial balances are
+independent of Telegram reachability. Check `recipients_paused` and
+`deliveries_sent` in each scope's scanner journal for delivery diagnostics.
+
 ### Telegram Mini App
 
 The Mini App provides:
