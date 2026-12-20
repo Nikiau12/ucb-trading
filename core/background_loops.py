@@ -4,6 +4,7 @@ import asyncio
 import math
 import time
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -11,6 +12,43 @@ from miniapp import signal_preferences
 from miniapp.signal_markets import PERSONAL_SCANNER_SOURCE, SIGNAL_SYMBOLS, profile_for
 from trading.scan_diagnostics import summarize_scan
 from trading import group_shadow
+from trading.exit_tracking import EXIT_STATUSES, exit_window
+from trading.signal_updates import TRACKABLE_STATUSES
+
+
+async def _exit_minutes(services, loop, signals, now, cache):
+    """Share a bounded page per symbol and resume longer outages next poll."""
+    windows = {}
+    for signal in signals:
+        if signal.get("status") not in EXIT_STATUSES:
+            continue
+        start, end = exit_window(signal, now)
+        if start < end:
+            symbol = signal["symbol"].upper()
+            windows.setdefault(symbol, []).append((int(start.timestamp()), int(end.timestamp())))
+    for symbol, ranges in windows.items():
+        rows = cache.setdefault(symbol, [])
+        requested = {row["time"] for row in rows}
+        latest = max(stop for _, stop in ranges)
+        for start, _ in sorted(ranges):
+            if start in requested:
+                continue
+            # A second position in the same market may need a more recent page.
+            end = min(latest, start + 1000 * 60)
+            try:
+                page = await loop.run_in_executor(
+                    None, partial(
+                        services._public_signal_candles, symbol, "1m", (end - start) // 60,
+                        start=start, end=end,
+                    ),
+                )
+            except Exception as exc:
+                services.logger.warning(
+                    "exit candles unavailable symbol=%s: %s", symbol, type(exc).__name__,
+                )
+                break
+            rows.extend(page)
+            requested.update(range(start, end, 60))
 
 
 async def _render_scanner_alert(services, loop, plan, symbol, side, confidence, user_id):
@@ -285,7 +323,7 @@ def bind_background_loops(services) -> SimpleNamespace:
             await asyncio.sleep(30)
 
     async def signal_lifecycle_loop():
-        """Track public BingX prices and send one TP1/BE update per recipient."""
+        """Check closed minutes and the live quote before sending updates."""
         while True:
             started_at = time.monotonic()
             try:
@@ -299,19 +337,28 @@ def bind_background_loops(services) -> SimpleNamespace:
                     signal for signal in trackable
                     if signal.get("status") != "replay_pending"
                 ]
+                now = datetime.now(timezone.utc)
                 prices = {}
                 if trackable:
-                    prices = await loop.run_in_executor(None, services._public_signal_prices)
+                    try:
+                        prices = await loop.run_in_executor(None, services._public_signal_prices)
+                    except Exception as exc:
+                        services.logger.warning("signal tickers unavailable: %s", type(exc).__name__)
                 replayed = 0
                 audited = 0
                 transitioned = 0
                 unsupported = 0
                 replay_errors = 0
+                checked_minutes = 0
+                pending_paths = 0
+                update_errors = 0
                 hourly_candle_cache: dict[str, list[dict]] = {}
                 minute_candle_cache: dict[str, list[dict]] = {}
                 hourly_failed_symbols: set[str] = set()
                 minute_failed_symbols: set[str] = set()
                 for signal in replay_pending:
+                    if not prices:
+                        break
                     symbol = str(signal.get("symbol") or "").upper()
                     if symbol not in prices:
                         # Old MEXC-era symbols and delisted instruments cannot be
@@ -354,21 +401,13 @@ def bind_background_loops(services) -> SimpleNamespace:
                     result = await loop.run_in_executor(
                         None,
                         lambda sid=signal_id, data=rows, seconds=resolution: services.st.replay_signal_lifecycle(
-                            sid, data, candle_seconds=seconds
+                            sid, data, candle_seconds=seconds, checked_at=now
                         ),
                     )
                     replayed += int(bool(result))
                     if result and result.get("status") in {"active", "tp1_reached"}:
-                        current = await loop.run_in_executor(
-                            None,
-                            services.st.update_signal_lifecycle,
-                            int(signal["id"]),
-                            prices.get(symbol),
-                        )
-                        if current and current.get("events"):
-                            transitioned += 1
+                        live.append(result)
 
-                now = datetime.now(timezone.utc)
                 audit_results: dict[int, dict] = {}
                 audit_candidates = []
                 for signal in live:
@@ -403,9 +442,10 @@ def bind_background_loops(services) -> SimpleNamespace:
                             continue
                     result = await loop.run_in_executor(
                         None,
-                        services.st.audit_waiting_signal_lifecycle,
-                        int(signal["id"]),
-                        minute_candle_cache[symbol],
+                        partial(
+                            services.st.audit_waiting_signal_lifecycle, int(signal["id"]),
+                            minute_candle_cache[symbol], checked_at=now,
+                        ),
                     )
                     if result:
                         audit_results[int(signal["id"])] = result
@@ -413,19 +453,26 @@ def bind_background_loops(services) -> SimpleNamespace:
                         if result.get("events"):
                             transitioned += 1
 
+                live = [audit_results.get(int(s["id"]), s) for s in live]
+                await _exit_minutes(services, loop, live, now, minute_candle_cache)
                 for signal in live:
-                    audited_result = audit_results.get(int(signal["id"]))
-                    if audited_result and audited_result.get("status") not in {
-                        "waiting_entry", "active", "tp1_reached"
-                    }:
+                    if signal.get("status") not in TRACKABLE_STATUSES:
                         continue
+                    symbol = signal["symbol"].upper()
                     result = await loop.run_in_executor(
                         None,
-                        services.st.update_signal_lifecycle,
-                        int(signal["id"]),
-                        prices.get(str(signal.get("symbol") or "").upper()),
+                        partial(
+                            services.st.update_signal_lifecycle,
+                            int(signal["id"]), prices.get(symbol),
+                            checked_at=now, candles=minute_candle_cache.get(symbol, []),
+                        ),
                     )
-                    if result and result.get("events"):
+                    if not result:
+                        update_errors += 1
+                        continue
+                    checked_minutes += result.get("checked_minutes", 0)
+                    pending_paths += int(bool(result.get("exit_path_pending")))
+                    if result.get("events"):
                         transitioned += 1
 
                 # Resolve terminal prices first so a queued TP1/BE instruction is
@@ -433,13 +480,17 @@ def bind_background_loops(services) -> SimpleNamespace:
                 pending_updates, delivered = await services._deliver_pending_signal_updates(loop)
                 services.st.record_runtime_health(
                     "signal_lifecycle",
-                    success=True,
+                    success=not (pending_paths or update_errors or (trackable and not prices)),
                     duration_seconds=time.monotonic() - started_at,
                     details={
                         "trackable": len(trackable),
                         "replay_pending": len(replay_pending),
                         "replayed": replayed,
                         "audited_waiting": audited,
+                        "checked_exit_minutes": checked_minutes,
+                        "pending_exit_paths": pending_paths,
+                        "update_errors": update_errors,
+                        "ticker_unavailable": bool(trackable and not prices),
                         "unsupported": unsupported,
                         "replay_errors": replay_errors,
                         "transitioned": transitioned,

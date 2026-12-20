@@ -1,6 +1,6 @@
 import asyncio
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -529,7 +529,8 @@ def test_trade_state_is_refreshed_before_lifecycle_messages(monkeypatch):
         calls.append("prices")
         return {"BTC_USDT": 100.0}
 
-    def advance(_signal_id, _price):
+    def advance(_signal_id, _price, *, checked_at, candles):
+        assert checked_at and candles == []
         calls.append("advance")
         return {"events": []}
 
@@ -548,6 +549,44 @@ def test_trade_state_is_refreshed_before_lifecycle_messages(monkeypatch):
 
     asyncio.run(bot.signal_lifecycle_loop())
     assert calls == ["prices", "advance", "deliver"]
+
+
+def test_exit_audit_still_checks_wicks_on_ticker_failure(monkeypatch):
+    calls = []
+    start = datetime.now(timezone.utc).replace(second=0, microsecond=0) - timedelta(minutes=1)
+    active = dict(id=77, symbol="BTC_USDT", status="active", entry_hit_at=start)
+    pending = dict(id=78, symbol="BTC_USDT", status="replay_pending")
+
+    def no_prices():
+        raise TimeoutError
+
+    def candles(symbol, interval, limit, **bounds):
+        assert symbol == "BTC_USDT" and interval == "1m"
+        assert bounds["start"] == int(start.timestamp())
+        calls.append("candles")
+        return [{"time": bounds["start"], "high": 103, "low": 91, "close": 101}]
+
+    def advance(sid, price, *, checked_at, candles):
+        assert sid == 77 and price is None and candles[0]["low"] == 91
+        calls.append("advance")
+        return {"events": ["stop_reached"], "checked_minutes": 1}
+
+    async def deliver(_loop):
+        calls.append("deliver")
+        return 0, 0
+
+    def finish_cycle(component, *, success, details, **kwargs):
+        calls.append((component, success, details.get("checked_exit_minutes")))
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(bot.st, "load_trackable_signals", lambda: [pending, active])
+    monkeypatch.setattr(bot, "_public_signal_prices", no_prices)
+    monkeypatch.setattr(bot, "_public_signal_candles", candles)
+    monkeypatch.setattr(bot.st, "update_signal_lifecycle", advance)
+    monkeypatch.setattr(bot, "_deliver_pending_signal_updates", deliver)
+    monkeypatch.setattr(bot.st, "record_runtime_health", finish_cycle)
+    asyncio.run(bot.signal_lifecycle_loop())
+    assert calls == ["candles", "advance", "deliver", ("signal_lifecycle", False, 1)]
 
 
 def test_removed_market_scanner_is_not_started():

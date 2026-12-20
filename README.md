@@ -214,6 +214,21 @@ checks are documented in [Personal signals](docs/PERSONAL_SIGNALS.md).
 The existing sizing formula is unchanged. API calls in the personal integration
 are read-only; users place and manage their orders on BingX themselves.
 
+After entry the worker checks completed BingX one-minute candles before
+applying the current quote. The database records the next unchecked minute
+in `signal_lifecycle.exit_path_checked_until`. Existing open signals start
+from the confirmed entry or first target. Closed signals stay unchanged.
+Each pass can recover 1,000 minutes per position. A missing minute delays
+later transitions and TP1 instructions until the history catches up.
+Check `runtime_health` for `signal_lifecycle` and its `checked_exit_minutes`,
+`pending_exit_paths`, `update_errors` and `ticker_unavailable` fields.
+
+Recovered wick times identify the minute of contact. During the entry
+minute, only the close and live quotes can confirm prices after a mid-minute
+fill. The same precaution applies when moving the stop to entry after TP1.
+For a full candle touching an existing stop and a target, the existing stop
+takes priority. These checks track public prices and cannot verify fills.
+
 ## Local setup
 
 ### 1. Install

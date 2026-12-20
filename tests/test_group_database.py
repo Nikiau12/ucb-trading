@@ -129,6 +129,62 @@ def test_new_signal_database_api_lifecycle_and_notification_roundtrip(database,m
     assert old==(None,100,95,108,112,"active",1209600)
 
 
+@pytest.mark.parametrize("final,high,low,close", [
+    ("stop_reached", 109, 99, 106),
+    ("tp2_reached", 112, 103, 106),
+])
+def test_exit_cursor_and_notification_survive_restart_and_missing_minute(
+    database, final, high, low, close,
+):
+    from miniapp.tracking import set_tracking
+    url, _ = database
+    sid = state.save_signal(new_plan(), "ETH_USDT", "LONG", 1)
+    state.grant_signal_access(4242, sid)
+    with psycopg.connect(url) as connection:
+        set_tracking(connection, 4242, sid, True)
+    minute = timedelta(minutes=1)
+    start = datetime.now(timezone.utc).replace(second=0, microsecond=0) + minute
+    assert state.update_signal_lifecycle(sid, 100, checked_at=start)["status"] == "active"
+    first = dict(time=int(start.timestamp()), high=109, low=101, close=105)
+    second = dict(time=int((start + minute).timestamp()), high=high, low=low, close=close)
+    now = start + 2 * minute
+    partial = state.update_signal_lifecycle(sid, 114, checked_at=now, candles=[first])
+    assert partial["exit_path_pending"] and partial["tp1_hit_at"] == start
+    assert state.load_pending_signal_updates() == []
+    loaded = next(s for s in state.load_trackable_signals() if s["id"] == sid)
+    assert loaded["exit_path_checked_until"] == start + minute
+    assert loaded["entry_hit_at"] == start and loaded["tp1_hit_at"] == start
+    result = state.update_signal_lifecycle(sid, 108, checked_at=now, candles=[first, second])
+    assert result["events"] == [final]
+    assert result["stop_hit_at" if final == "stop_reached" else "tp2_hit_at"] == start + minute
+    assert not state.update_signal_lifecycle(sid, 99, checked_at=now, candles=[second])["events"]
+    assert [u["event_type"] for u in state.load_pending_signal_updates()] == [final]
+    with psycopg.connect(url) as connection:
+        assert connection.execute(
+            """SELECT status,last_error FROM signal_update_deliveries
+               WHERE signal_id=%s AND event_type='tp1_reached'""", (sid,),
+        ).fetchone() == ("sent", "cancelled_after_terminal_state")
+
+
+def test_waiting_audit_that_includes_both_targets_queues_only_tp2(database):
+    from miniapp.tracking import set_tracking
+    url, _ = database
+    sid = state.save_signal(new_plan(), "ETH_USDT", "LONG", 1)
+    state.grant_signal_access(4242, sid)
+    with psycopg.connect(url) as connection:
+        set_tracking(connection, 4242, sid, True)
+    start = datetime.now(timezone.utc).replace(second=0, microsecond=0) + timedelta(minutes=1)
+    candles = [
+        dict(time=int(start.timestamp()), high=102, low=99, close=100),
+        dict(time=int(start.timestamp()) + 60, high=113, low=101, close=105),
+    ]
+    result = state.audit_waiting_signal_lifecycle(
+        sid, candles, checked_at=start + timedelta(minutes=2),
+    )
+    assert result["events"] == ["tp2_reached"]
+    assert [u["event_type"] for u in state.load_pending_signal_updates()] == ["tp2_reached"]
+
+
 def test_new_rules_cannot_overlap_any_old_open_trade_and_cannot_reset_deadlines(database):
     _,legacy=database
     blocked=new_plan("BTC_USDT")

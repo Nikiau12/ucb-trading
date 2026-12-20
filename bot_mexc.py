@@ -950,10 +950,11 @@ def _public_signal_prices() -> dict[str, float]:
 
 
 def _public_signal_candles(
-    symbol: str, interval: str = "1h", limit: int = 400
+    symbol: str, interval: str = "1h", limit: int = 400, *,
+    start: int | None = None, end: int | None = None,
 ) -> list[dict]:
     """Load public candles used to restore or audit one signal."""
-    payload = snap.futures_kline(symbol, interval, limit)
+    payload = snap.futures_kline(symbol, interval, limit, start=start, end=end)
     rows = payload.get("data", []) if isinstance(payload, dict) else []
     return rows if isinstance(rows, list) else []
 
