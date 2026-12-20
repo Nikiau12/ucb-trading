@@ -339,14 +339,23 @@ def futures_funding(symbol: str) -> Dict[str, Any]:
     )
 
 
-def futures_kline(symbol: str, interval: str, limit: int = 200) -> Dict[str, Any]:
+def futures_kline(
+    symbol: str, interval: str, limit: int = 200, *,
+    start: Optional[int] = None, end: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Optional [start, end) bounds use the same epoch seconds as the rows."""
+    params = {
+        "symbol": to_bingx_symbol(symbol),
+        "interval": interval,
+        "limit": max(1, min(int(limit), 1440)),
+    }
+    if start is not None:
+        params["startTime"] = start * 1000
+    if end is not None:
+        params["endTime"] = end * 1000 - 1
     payload = http_get(
         "/openApi/swap/v3/quote/klines",
-        {
-            "symbol": to_bingx_symbol(symbol),
-            "interval": interval,
-            "limit": max(1, min(int(limit), 1440)),
-        },
+        params,
         timeout=15,
     )
     raw_rows = payload.get("data", []) if isinstance(payload, dict) else []

@@ -9,6 +9,10 @@ from typing import Dict, Optional
 from miniapp import bingx_account as accounts, groups, signal_preferences, tracking
 from miniapp.signal_markets import PERSONAL_SCANNER_SOURCE, profile_for
 from trading import personal_scan_delivery
+from trading.exit_tracking import EXIT_STATUSES, track_exits
+from trading.signal_updates import (
+    STOP_WITHOUT_CONFIRMED_ENTRY, TRACKABLE_STATUSES, advance_lifecycle, replay_lifecycle,
+)
 
 logger = logging.getLogger("ucb.state")
 
@@ -16,11 +20,6 @@ try:
     from .trade_plan import plan_payload_errors
 except ImportError:
     from trade_plan import plan_payload_errors
-
-try:
-    from .signal_updates import STOP_WITHOUT_CONFIRMED_ENTRY, advance_lifecycle, replay_lifecycle
-except ImportError:
-    from signal_updates import STOP_WITHOUT_CONFIRMED_ENTRY, advance_lifecycle, replay_lifecycle
 
 try:
     import psycopg
@@ -707,7 +706,8 @@ def load_trackable_signals(limit: int = 200) -> list[dict]:
                 SELECT s.id, s.symbol, s.side, s.entry, s.stop, s.tp1, s.tp2,
                        s.created_at, s.price_unit, l.status, l.entry_expires_at,
                        l.holding_expires_at, l.max_holding_seconds,
-                       l.entry_path_checked_at, s.strategy_metadata
+                       l.entry_path_checked_at, s.strategy_metadata,
+                       l.entry_hit_at, l.tp1_hit_at, l.exit_path_checked_until
                 FROM signal_lifecycle l
                 JOIN signals s ON s.id = l.signal_id
                 WHERE l.status IN ('replay_pending', 'waiting_entry', 'active', 'tp1_reached')
@@ -724,6 +724,7 @@ def load_trackable_signals(limit: int = 200) -> list[dict]:
             "id", "symbol", "side", "entry", "stop", "tp1", "tp2",
             "created_at", "price_unit", "status", "entry_expires_at",
             "holding_expires_at", "max_holding_seconds", "entry_path_checked_at", "strategy",
+            "entry_hit_at", "tp1_hit_at", "exit_path_checked_until",
         )
         return [dict(zip(keys, row)) for row in rows]
     except Exception as exc:
@@ -763,8 +764,9 @@ def update_signal_lifecycle(
     price=None,
     *,
     checked_at: Optional[datetime] = None,
+    candles: Optional[list[dict]] = None,
 ) -> Optional[dict]:
-    """Atomically advance one signal and enqueue a TP1 update for its recipients."""
+    """Commit the verified path, hit times and final notification together."""
     if not _db_ready() or not signal_id:
         return None
     now = checked_at or datetime.now(timezone.utc)
@@ -778,7 +780,8 @@ def update_signal_lifecycle(
                        s.created_at, s.price_unit, l.status, l.entry_expires_at,
                        l.holding_expires_at, l.max_holding_seconds, l.entry_hit_at,
                        l.tp1_hit_at, l.tp2_hit_at, l.stop_hit_at, l.expired_at,
-                       l.cancelled_at, s.strategy_metadata
+                       l.cancelled_at, s.strategy_metadata, l.exit_path_checked_until,
+                       l.last_checked_at
                 FROM signal_lifecycle l
                 JOIN signals s ON s.id = l.signal_id
                 WHERE s.id = %s
@@ -793,10 +796,17 @@ def update_signal_lifecycle(
                 "created_at", "price_unit", "status", "entry_expires_at",
                 "holding_expires_at", "max_holding_seconds", "entry_hit_at",
                 "tp1_hit_at", "tp2_hit_at", "stop_hit_at", "expired_at",
-                "cancelled_at", "strategy",
+                "cancelled_at", "strategy", "exit_path_checked_until", "last_checked_at",
             )
             signal = dict(zip(keys, row))
-            outcome = advance_lifecycle(signal, price, now)
+            if signal["status"] not in TRACKABLE_STATUSES or (
+                signal.get("last_checked_at") and signal["last_checked_at"] > now
+            ):
+                return {**signal, "events": []}
+            if candles is not None and signal["status"] in EXIT_STATUSES:
+                outcome = track_exits(signal, candles, price, now)
+            else:
+                outcome = advance_lifecycle(signal, price, now)
             events = set(outcome["events"])
             if "entry_reached" in events and signal["entry_hit_at"] is None:
                 signal["entry_hit_at"] = now
@@ -804,11 +814,11 @@ def update_signal_lifecycle(
                     seconds=int(signal["max_holding_seconds"] or 0)
                 )
             if "tp1_reached" in events and signal["tp1_hit_at"] is None:
-                signal["tp1_hit_at"] = now
+                signal["tp1_hit_at"] = outcome.get("tp1_hit_at", now)
             if "tp2_reached" in events and signal["tp2_hit_at"] is None:
-                signal["tp2_hit_at"] = now
+                signal["tp2_hit_at"] = outcome.get("tp2_hit_at", now)
             if "stop_reached" in events and signal["stop_hit_at"] is None:
-                signal["stop_hit_at"] = now
+                signal["stop_hit_at"] = outcome.get("stop_hit_at", now)
             if "expired" in events and signal["expired_at"] is None:
                 signal["expired_at"] = now
             if "cancelled_before_entry" in events and signal["cancelled_at"] is None:
@@ -822,6 +832,7 @@ def update_signal_lifecycle(
                     expired_at = %s, cancelled_at = %s,
                     cancellation_reason = COALESCE(%s, cancellation_reason),
                     last_price = COALESCE(%s, last_price),
+                    exit_path_checked_until = COALESCE(%s, exit_path_checked_until),
                     last_checked_at = %s, updated_at = NOW()
                 WHERE signal_id = %s
                 """,
@@ -830,7 +841,7 @@ def update_signal_lifecycle(
                     signal["entry_hit_at"], signal["tp1_hit_at"],
                     signal["tp2_hit_at"], signal["stop_hit_at"],
                     signal["expired_at"], signal["cancelled_at"], reason,
-                    price, now, int(signal_id),
+                    price, outcome.get("exit_path_checked_until"), now, int(signal_id),
                 ),
             )
             if outcome["status"] == "tp1_reached" and "tp1_reached" in events:
@@ -1062,6 +1073,15 @@ def audit_waiting_signal_lifecycle(
                     """,
                     (int(signal_id), int(signal_id)),
                 )
+            if restored["status"] == "tp2_reached":
+                connection.execute(
+                    """
+                    INSERT INTO signal_update_deliveries (signal_id, telegram_user_id, event_type)
+                    SELECT signal_id, telegram_user_id, 'tp2_reached' FROM user_trade_tracking
+                    WHERE signal_id = %s AND status = 'active' ON CONFLICT DO NOTHING
+                    """,
+                    (int(signal_id),),
+                )
             if restored["status"] == "stopped":
                 connection.execute(
                     """
@@ -1116,7 +1136,9 @@ def load_pending_signal_updates(limit: int = 100) -> list[dict]:
                   AND (
                     (d.event_type = 'tp1_filled')
                     OR (d.event_type = 'tp2_reached' AND l.status = 'tp2_reached')
-                    OR (d.event_type = 'tp1_reached' AND l.status = 'tp1_reached')
+                    OR (d.event_type = 'tp1_reached' AND l.status = 'tp1_reached'
+                        AND (l.exit_path_checked_until IS NULL OR
+                             l.exit_path_checked_until >= date_trunc('minute', l.last_checked_at)))
                     OR (d.event_type = 'stop_reached' AND l.status = 'stopped')
                     OR (
                         d.event_type = 'cancelled_before_entry'
