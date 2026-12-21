@@ -156,6 +156,20 @@ const init=new URLSearchParams(data).toString();
  await page.getByText('Удалить все данные AI').click();
  await page.getByText('Подтвердить',{exact:true}).click();
  await page.getByText('Включить ассистента').first().waitFor();
+ // Neither a provider-enabled profile nor reply metadata should change the product name.
+ await page.route('**/api/assistant',r=>r.fulfill({json:{
+   settings:{external:true,voice:true},capabilities:{openai:true},online:true,
+   turns:[{question:'Тест',answer:'Сохранённый ответ',model:'OpenAI'}],
+   market:{},news:[],feed_errors:[]
+ }}));
+ await page.route('**/api/assistant/ask',r=>r.fulfill({json:{id:7}}));
+ await page.route('**/api/assistant/answer/7',r=>r.fulfill({json:{answer:'Новый ответ',model:'gpt-test'}}));
+ await page.reload();
+ await page.getByText('Сохранённый ответ',{exact:true}).waitFor();
+ await page.getByRole('button',{name:'Рынок BTC',exact:true}).click();
+ await page.getByText('Новый ответ',{exact:true}).waitFor();
+ assert.deepEqual(await page.locator('#advisor .ua-tag').allTextContents(),['UCB AI','UCB AI','UCB AI']);
+ assert.doesNotMatch(await page.locator('#advisor').innerText(),/openai|gpt-test/i);
  assert.deepEqual(errors,[]);
  console.log('UCB assistant mobile and tablet OK');
  }finally{await browser.close()}

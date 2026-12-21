@@ -317,19 +317,22 @@ window.ucbAdvisor=(()=>{
     const p=d.settings||{};
     const provider=p.external&&d.capabilities.openai;
     const favorites=watchlist(p.watch).filter(c=>Object.hasOwn(coins,c));
-    header(root,'Ассистент',provider?'UCB AI · OpenAI':'UCB · локальные расчёты','Настройки',()=>settings(root,d));
+    header(root,'Ассистент','UCB AI','Настройки',()=>settings(root,d));
     const dialog=el(root,'div');
     const ask=el(root,'div','ua-ask');
     el(ask,'h2','',d.settings?'Что разберём?':'Твой рынок и сделки');
-    sub(ask,d.settings?(provider?(p.voice?'Голосовые можно отправить в Telegram.':'Голосовые сообщения можно включить в настройках.'):'Доступны отчёты по темам ниже. Свободный диалог и голос требуют OpenAI.'):'Выбери монеты и формат ответов. Подключить биржу можно позже.');
+    if(!d.settings)sub(ask,'Выбери монеты и формат ответов. Подключить биржу можно позже.');
+    else if(provider)sub(ask,p.voice?'Голосовые можно отправить в Telegram.':'Голосовые сообщения можно включить в настройках.');
+    else sub(ask,d.capabilities.openai
+      ?'Доступны локальные отчёты. Для свободного диалога разреши передачу данных в настройках UCB AI.'
+      :'Сейчас доступны только локальные расчёты и отчёты.');
     if(!d.settings){
       action(el(ask,'div','ua-actions'),'Включить ассистента',()=>settings(root,d),'ua-go');
     }else{
-      function turn(q,a,model){
+      function turn(q,a){
         el(dialog,'div','ua-question',q);
-        if(model)el(dialog,'div','ua-tag',model);
-        const out=el(dialog,'div','ua-quote',a||'Готовлю ответ…');
-        return out;
+        el(dialog,'div','ua-tag','UCB AI');
+        return el(dialog,'div','ua-quote',a||'Готовлю ответ…');
       }
       const past=d.turns.filter(t=>t.answer);
       if(past.length>1){
@@ -338,7 +341,7 @@ window.ucbAdvisor=(()=>{
           el(old,'div','ua-question',x.question);el(old,'div','ua-quote',x.answer);
         }
       }
-      if(past.length)turn(past.at(-1).question,past.at(-1).answer,past.at(-1).model);
+      if(past.length)turn(past.at(-1).question,past.at(-1).answer);
       const form=el(ask,'form','ua-compose');
       const first=favorites[0]||'BTC';
       const text=el(form,'textarea');text.maxLength=2000;text.placeholder='Например, что с '+first+'?';text.setAttribute('aria-label','Вопрос ассистенту');
@@ -358,7 +361,6 @@ window.ucbAdvisor=(()=>{
             const result=await request('/answer/'+t.id);
             if(result.answer){
               out.textContent=result.answer;
-              out.before(Object.assign(document.createElement('div'),{className:'ua-tag',textContent:result.model}));
               return;
             }
           }
