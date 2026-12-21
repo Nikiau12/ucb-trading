@@ -1,7 +1,19 @@
-.home-light .bottom-nav{grid-template-columns:repeat(5,minmax(0,1fr));gap:3px;padding-inline:8px}
+.home-light .bottom-nav{grid-template-columns:repeat(4,minmax(0,1fr));gap:3px;padding-inline:8px}
 .home-light .bottom-nav button{padding-inline:2px;min-width:0;overflow-wrap:anywhere;font-size:clamp(10px,2.94vw,13px)}
 .home-light .bottom-nav button[data-target=assistant]{letter-spacing:.03em;background:var(--blue-soft);color:var(--blue);font-weight:700;border-radius:22px}
 .home-light .bottom-nav button[data-target=assistant].active{background:var(--blue);color:var(--bg)}
+#account-groups{color:var(--text);min-height:44px}
+#account-group-summary{font-weight:400;color:var(--muted);margin-left:6px}
+#settings-view .signal-preferences{border:0;border-bottom:1px solid var(--line);border-radius:0;background:none;margin:4px 0}
+#settings-view .signal-preferences>summary{font-size:13px;font-weight:600;padding-inline:0}
+#settings-view .signal-preferences form{padding-inline:0}
+#settings-view .signal-group-toolbar{margin:8px 0 0}
+#signal-archive{margin:0}
+#signal-archive>summary{padding-block:12px}
+#chart-error:not([hidden]){position:absolute;inset:0;display:grid;place-items:center;padding:20px;color:var(--muted);font-size:14px;text-align:center}
+#chart-frame.loading #chart,#chart-frame.unavailable #chart{visibility:hidden}
+#plan-body.archived :is([data-i18n=personalSizing],.plan-numbers,.plan-disclaimer,.sizing-caveat){display:none}
+#plan-body.archived .home-kicker{color:var(--muted)}
 /* One safe inset, shared by UCB AI and the journal inside the app shell. */
 .home-light .ucb-assist{
   --edge:12px;

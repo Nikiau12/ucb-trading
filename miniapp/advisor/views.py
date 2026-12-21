@@ -7,10 +7,10 @@ from . import broker, feeds, journal, market, risk, store
 if __package__ == "advisor":
     import groups
     import signal_markets
-    from signal_history import PAID_SIGNALS_SQL
+    from signal_history import PAID_SIGNALS_SQL, TRACKING_SQL
 else:
     from .. import groups, signal_markets
-    from ..signal_history import PAID_SIGNALS_SQL
+    from ..signal_history import PAID_SIGNALS_SQL, TRACKING_SQL
 
 
 def sources(db):
@@ -25,25 +25,23 @@ def signal(db, uid, number=None):
         (uid,),
     ).fetchone()
     shared = []
-    if paid:
+    symbols, tracked = [], []
+    if paid or number is None:
         symbols = signal_markets.symbols_for_groups(groups.load_groups(db, uid))
-        tracked = [
-            r[0]
-            for r in db.execute(
-                "SELECT signal_id FROM user_trade_tracking WHERE telegram_user_id=%s AND status='active'",
-                (uid,),
-            )
-        ]
+        tracked = [r[0] for r in db.execute(TRACKING_SQL, (uid,)) if r[1] == "active"]
+    if paid:
         shared = [r[0] for r in db.execute(PAID_SIGNALS_SQL, (uid, symbols, tracked))]
     row = db.execute(
         """SELECT s.id,s.symbol,s.side,s.entry,s.stop,s.tp1,s.tp2,s.timeframe,
                   s.reason,s.created_at,l.status FROM signals s
                   LEFT JOIN user_signal_access a ON s.id=a.signal_id AND a.telegram_user_id=%s
                   LEFT JOIN signal_lifecycle l ON s.id=l.signal_id
-                  WHERE (a.telegram_user_id IS NOT NULL OR s.id=ANY(%s)) AND (%s::bigint IS NULL OR s.id=%s)
+                  WHERE (a.telegram_user_id IS NOT NULL OR s.id=ANY(%s))
+                  AND (s.id=%s OR (%s::bigint IS NULL AND l.status IN ('waiting_entry','active','tp1_reached')
+                       AND (s.symbol=ANY(%s) OR s.id=ANY(%s))))
                   AND s.source NOT IN ('spike','smc','scalp') AND UPPER(s.symbol) ~ '(_USDT|/USDT)(:USDT)?$'
                   ORDER BY s.id DESC LIMIT 1""",
-        (uid, shared, number, number),
+        (uid, shared, number, number, symbols, tracked),
     ).fetchone()
     if row:
         return dict(

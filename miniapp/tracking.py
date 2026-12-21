@@ -21,21 +21,29 @@ def set_tracking(connection, user_id, signal_id, active):
         connection.execute("UPDATE user_trade_tracking SET status='exited',exited_at=NOW() WHERE telegram_user_id=%s AND signal_id=%s", (user_id,signal_id))
         connection.execute("UPDATE signal_update_deliveries SET status='sent',last_error='user_exited' WHERE telegram_user_id=%s AND signal_id=%s AND status IN ('pending','failed')", (user_id,signal_id))
         return {'tracking_status':'exited'}
-    if current:
-        if current[0] == 'active':
-            return {'tracking_status':'active'}
+    if current and current[0] != 'active':
         # Old entry buttons cannot re-enable notifications after an exit.
         raise TrackingError('already_exited')
     row = connection.execute("""SELECT s.symbol,s.side,l.status FROM signals s
-        LEFT JOIN signal_lifecycle l ON l.signal_id=s.id
+        JOIN signal_lifecycle l ON l.signal_id=s.id
         WHERE s.id=%s AND s.source IN ('scanner','manual','personal_scanner') AND
         (EXISTS (SELECT 1 FROM user_signal_access a WHERE a.signal_id=s.id AND a.telegram_user_id=%s)
-         OR (s.source='scanner' AND EXISTS (SELECT 1 FROM subscriptions p WHERE p.telegram_user_id=%s AND p.paid_until>NOW())))""",
+         OR (s.source='scanner' AND EXISTS (SELECT 1 FROM subscriptions p WHERE p.telegram_user_id=%s AND p.paid_until>NOW())))
+        FOR SHARE OF l""",
         (signal_id,user_id,user_id)).fetchone()
     if not row:
         raise TrackingError('signal_not_available')
     if row[2] not in ('waiting_entry','active','tp1_reached'):
         raise TrackingError('signal_not_active')
+    if current:
+        return {'tracking_status':'active'}
+    # Only supersede the same user's completed signal on an explicit new opt-in.
+    # A terminal signal is not evidence that the user exited an exchange position.
+    connection.execute("""UPDATE user_trade_tracking t SET status='completed'
+        FROM signal_lifecycle l WHERE t.signal_id=l.signal_id AND t.telegram_user_id=%s
+        AND t.symbol=%s AND t.side=%s AND t.status='active'
+        AND l.status IN ('expired','stopped','tp2_reached','cancelled_before_entry')""",
+        (user_id,row[0],row[1]))
     existing = connection.execute("SELECT 1 FROM user_trade_tracking WHERE telegram_user_id=%s AND symbol=%s AND side=%s AND status='active'", (user_id,row[0],row[1])).fetchone()
     if existing:
         raise TrackingError('market_already_tracked')
@@ -95,7 +103,9 @@ def reconcile_user(connection, user_id):
         return 0
     rows = connection.execute("""SELECT t.signal_id,t.symbol,t.side,t.position_id,t.tp1_order_id,
         s.tp1,s.price_unit,t.execution_state FROM user_trade_tracking t JOIN signals s ON s.id=t.signal_id
-        WHERE t.telegram_user_id=%s AND t.status='active'""", (user_id,)).fetchall()
+        JOIN signal_lifecycle l ON l.signal_id=t.signal_id
+        WHERE t.telegram_user_id=%s AND t.status='active'
+          AND l.status IN ('waiting_entry','active','tp1_reached')""", (user_id,)).fetchall()
     checked = 0
     for row in rows:
         signal = dict(zip(('id','symbol','side','position_id','tp1_order_id','tp1','price_unit','execution_state'), row))
@@ -126,6 +136,8 @@ def reconcile_user(connection, user_id):
             updated = connection.execute("""UPDATE user_trade_tracking SET position_id=%s,tp1_order_id=%s,
                 execution_state=%s,execution_checked_at=NOW() WHERE telegram_user_id=%s AND signal_id=%s
                 AND status='active' AND EXISTS (SELECT 1 FROM bingx_accounts WHERE telegram_user_id=%s)
+                AND EXISTS (SELECT 1 FROM signal_lifecycle l WHERE l.signal_id=user_trade_tracking.signal_id
+                            AND l.status IN ('waiting_entry','active','tp1_reached'))
                 RETURNING signal_id""", (signal['position_id'],signal['tp1_order_id'],state,user_id,signal['id'],user_id)).fetchone()
             if updated and state == 'tp1_filled':
                 connection.execute("""INSERT INTO signal_update_deliveries (signal_id,telegram_user_id,event_type)

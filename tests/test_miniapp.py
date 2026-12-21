@@ -432,6 +432,43 @@ def test_market_endpoint_fetches_historical_window_separately(demo_client, monke
     assert calls[1]["endTime"] == (at // 14400 + 60) * 14400 * 1000
 
 
+def test_chart_recovers_from_transient_error_and_returns_unique_candles(demo_client, monkeypatch):
+    calls = []
+    class Response:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"code": 0, "data": [[8000, 2, 3, 1, 2, 5], [8000, 2, 3, 1, 2.5, 7]]}
+
+    def get(*args, **kwargs):
+        calls.append(kwargs["params"]["symbol"])
+        if len(calls) == 1:
+            raise miniapp.requests.Timeout()
+        return Response()
+
+    monkeypatch.setattr(miniapp.requests, "get", get)
+    miniapp.market_cache.clear()
+    rows = demo_client.get("/api/market/ETH_USDT?timeframe=4h").json()
+    assert calls == ["ETH-USDT", "ETH-USDT"]
+    assert len(rows) == 1 and rows[0]["close"] == 2.5
+
+
+@pytest.mark.parametrize("data", [[{}], [[8000, 2, 3, 1, "NaN", 5]], []])
+def test_bad_chart_data_never_reaches_cache(demo_client, monkeypatch, data):
+    class Response:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"code": 0, "data": data}
+
+    monkeypatch.setattr(miniapp.requests, "get", lambda *args, **kwargs: Response())
+    miniapp.market_cache.clear()
+    assert demo_client.get("/api/market/ETH_USDT?timeframe=4h").status_code == 502
+    assert not miniapp.market_cache
+
+
 def test_bingx_timeout_returns_502_without_blocking_another_market(
     demo_client, monkeypatch,
 ):

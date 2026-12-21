@@ -1,3 +1,4 @@
+const {openArchive}=require('./miniapp_browser.cjs');
 // Local-only fixtures. All account, market and Telegram requests are intercepted.
 const {chromium}=require('playwright');
 const assert=require('node:assert/strict');
@@ -39,7 +40,7 @@ const visible=()=>feed.filter(s=>s.tracking_status==='active'||profile.signal_gr
   });
   await page.goto(origin);
   await page.waitForFunction(()=>document.querySelectorAll('#signal-history .signal-row').length===3);
-  await page.click('[data-target=signals]');
+  await openArchive(page);
   assert.equal(await page.locator('#signal-history .trade-state').count(),0,'market entry does not mean this user entered');
   assert.equal(await page.locator('[data-filter=SCALP],[data-filter=SMC]').count(),0);
   await page.click('.signal-group-field summary');
@@ -54,7 +55,7 @@ const visible=()=>feed.filter(s=>s.tracking_status==='active'||profile.signal_gr
   assert.deepEqual(profile.signal_groups,['core_btc','core_eth','core_sol']);
   await page.reload();
   await page.waitForFunction(()=>document.querySelectorAll('#signal-history .signal-row').length===3);
-  await page.click('[data-target=signals]');await page.click('.signal-group-field summary');
+  await openArchive(page);await page.click('.signal-group-field summary');
   for(const id of profile.signal_groups)assert.equal(await page.locator(`[data-group-id=${id}]`).isChecked(),true);
   failGroups=true;
   await page.click('[data-group-id=core_sol]');
@@ -65,7 +66,7 @@ const visible=()=>feed.filter(s=>s.tracking_status==='active'||profile.signal_gr
   await page.click('#tracking-button');
   await page.waitForFunction(()=>document.querySelector('#tracking-button').textContent==='Я вышел');
   assert.equal(feed[0].tracking_status,'active');
-  await page.click('[data-target=signals]');
+  await openArchive(page);
   assert.equal(await page.locator('#signal-history [data-signal-id="1"] .trade-state').textContent(),'Вошёл в сделку');
   assert.equal(await page.locator('#signal-history .trade-state').count(),1);
   await page.uncheck('[data-group-id=core_btc]');
@@ -74,7 +75,7 @@ const visible=()=>feed.filter(s=>s.tracking_status==='active'||profile.signal_gr
   await page.click('#signal-history [data-signal-id="1"]');await page.click('#tracking-button');
   await page.waitForFunction(()=>document.querySelector('#tracking-button').disabled);
   assert.equal(feed[0].tracking_status,'exited');
-  await page.click('[data-target=signals]');
+  await openArchive(page);
   await page.click('#reset-signal-filters');
   await page.waitForFunction(()=>document.querySelector('#signal-history [data-signal-id="1"]'));
   assert.equal(await page.locator('#signal-history [data-signal-id="1"] .trade-state').textContent(),'Вышел из сделки');
@@ -139,7 +140,7 @@ const visible=()=>feed.filter(s=>s.tracking_status==='active'||profile.signal_gr
    for(const [width,height] of [[320,640],[390,844],[844,390],[1280,800]]){
     await page.setViewportSize({width,height});
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,`settings overflow ${lang} ${width}`);
-    await page.click('[data-target=signals]');
+    await openArchive(page);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,`groups overflow ${lang} ${width}`);
     await page.click('[data-target=settings]');
    }
@@ -156,7 +157,7 @@ const visible=()=>feed.filter(s=>s.tracking_status==='active'||profile.signal_gr
     await page.click('[data-target=settings]');await page.mouse.move(0,0);await page.screenshot({path:path.join(process.env.UI_SCREENSHOT_DIR,`account-${name}.png`),fullPage:true});
     await page.evaluate(()=>window.scrollTo({top:document.querySelector('#trade-preferences-title').getBoundingClientRect().top+scrollY-25,behavior:'instant'}));
     await page.screenshot({path:path.join(process.env.UI_SCREENSHOT_DIR,`account-trading-${name}.png`)});
-    await page.click('[data-target=signals]');await page.screenshot({path:path.join(process.env.UI_SCREENSHOT_DIR,`groups-${name}.png`),fullPage:true});
+    await openArchive(page);await page.screenshot({path:path.join(process.env.UI_SCREENSHOT_DIR,`groups-${name}.png`),fullPage:true});
    }
   }
   assert.deepEqual(errors,[]);

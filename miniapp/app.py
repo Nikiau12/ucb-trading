@@ -48,11 +48,11 @@ except ImportError:
     )
 
 try:
-    from .signal_history import PAID_SIGNALS_SQL
+    from .signal_history import PAID_SIGNALS_SQL, TRACKING_SQL
     from .advisor import api as advisor_api, store as advisor_store
     from . import bingx_account as accounts, bingx_demo, tracking, groups, signal_markets, signal_preferences
 except ImportError:
-    from signal_history import PAID_SIGNALS_SQL
+    from signal_history import PAID_SIGNALS_SQL, TRACKING_SQL
     from advisor import api as advisor_api, store as advisor_store
     import bingx_account as accounts, bingx_demo, tracking, groups, signal_markets, signal_preferences
 
@@ -1062,7 +1062,7 @@ def signals(
         }
         selected_groups = groups.load_groups(connection, user_id)
         symbols = signal_markets.symbols_for_groups(selected_groups)
-        cursor.execute("SELECT signal_id,status,execution_state FROM user_trade_tracking WHERE telegram_user_id=%s", (user_id,))
+        cursor.execute(TRACKING_SQL, (user_id,))
         tracking_rows = cursor.fetchall()
         tracking_by_id = {int(r[0]): {'tracking_status': r[1], 'execution_state': r[2]} for r in tracking_rows}
         active_ids = [int(r[0]) for r in tracking_rows if r[1]=='active']
@@ -1181,16 +1181,26 @@ def market(
         params = {"symbol": contract_symbol, "interval": bingx_interval, "limit": 180}
         if end_seconds is not None:
             params["endTime"] = end_seconds * 1000
-        response = requests.get(
-            "https://open-api.bingx.com/openApi/swap/v3/quote/klines",
-            params=params,
-            timeout=10,
-        )
-        response.raise_for_status()
+        for attempt in range(2):
+            try:
+                response = requests.get(
+                    "https://open-api.bingx.com/openApi/swap/v3/quote/klines",
+                    params=params,
+                    timeout=(2, 4),
+                )
+                response.raise_for_status()
+                break
+            except requests.HTTPError as exc:
+                if attempt or exc.response is None or exc.response.status_code not in (502, 503, 504):
+                    raise
+            except (requests.Timeout, requests.ConnectionError):
+                if attempt:
+                    raise
+            time.sleep(0.25)
         payload = response.json()
-        if int(payload.get("code", -1)) != 0:
-            raise ValueError(str(payload.get("msg") or "BingX API error"))
-        candles = []
+        if not isinstance(payload, dict) or int(payload.get("code", -1)) != 0:
+            raise ValueError("BingX API error")
+        by_time = {}
         for row in payload.get("data") or []:
             if isinstance(row, dict):
                 candle = {
@@ -1212,8 +1222,10 @@ def market(
                 }
             else:
                 raise ValueError("unexpected BingX candle format")
-            candles.append(candle)
-        candles.sort(key=lambda candle: candle["time"])
+            if not all(math.isfinite(value) for value in candle.values()):
+                raise ValueError("non-finite BingX candle")
+            by_time[candle["time"]] = candle
+        candles = [by_time[t] for t in sorted(by_time)]
         if not candles:
             raise ValueError("BingX returned no candles")
         with market_cache_lock:
@@ -1222,7 +1234,7 @@ def market(
                 oldest = min(market_cache, key=lambda key: market_cache[key][0])
                 market_cache.pop(oldest, None)
         return candles
-    except (requests.RequestException, ValueError, TypeError, IndexError) as exc:
+    except (requests.RequestException, ValueError, TypeError, IndexError, KeyError, OverflowError) as exc:
         raise HTTPException(502, "BingX market data unavailable") from exc
 
 

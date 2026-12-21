@@ -1,3 +1,4 @@
+const {openArchive}=require('./miniapp_browser.cjs');
 // Local-only regression: informational alerts remain distinct from executable plans.
 const {chromium}=require('playwright');
 const assert=require('node:assert/strict');
@@ -8,7 +9,7 @@ const profile={first_name:'Demo',language:'ru',deposit:300,risk_pct:1,leverage:1
 const alerts=[
   {id:101,symbol:'ETH_USDT',source:'spike',side:'LONG',price:3500,entry:3500,stop:null,tp1:null,tp2:null,timeframe:'15m',created_at:now,sizing:null},
   {id:102,symbol:'SOL_USDT',source:'smc',side:'SHORT',price:160,entry:160,stop:166,tp1:150,tp2:null,timeframe:'4h',created_at:now,sizing:null},
-  {id:103,symbol:'XRP_USDT',source:'listing',side:'LONG',price:null,entry:null,stop:null,tp1:null,tp2:null,timeframe:'4h',created_at:now,sizing:null},
+  {id:103,symbol:'XRP_USDT',source:'listing',side:'LONG',price:2,entry:null,stop:null,tp1:null,tp2:null,timeframe:'4h',created_at:now,sizing:null},
   {id:104,symbol:'BTC_USDT',source:'scanner',side:'LONG',price:68000,entry:68000,stop:66000,tp1:71000,tp2:74000,timeframe:'4h',created_at:now,trade_status:'active',sizing:{position_usdt:100,margin_usdt:10,risk_usdt:3}}
 ];
 (async()=>{
@@ -28,28 +29,29 @@ const alerts=[
       if(url.pathname.startsWith('/api/asset-icon/'))return route.fulfill({status:404,body:''});
       throw Error(`Unexpected API ${url.pathname}`);
     });
-    await page.goto(`${origin}?signal_id=101`);
+    await page.goto(`${origin}?signal_id=103`);
     await page.waitForSelector('#alert-body:not([hidden])');
-    assert.equal(await page.locator('#alert-type').textContent(),'Скальп');
-    assert.match(await page.locator('#alert-reference').textContent(),/#101.*15M/);
+    assert.equal(await page.locator('#alert-type').textContent(),'Листинг');
+    assert.match(await page.locator('#alert-reference').textContent(),/#103.*4H/);
     assert.equal(await page.locator('#plan-body').isVisible(),false);
     assert.equal(await page.locator('#alert-levels .detail-metric').count(),1);
-    assert.match(await page.locator('#alert-note').textContent(),/не готовый торговый план/);
+    assert.match(await page.locator('#alert-note').textContent(),/Наблюдение за рынком/);
     assert.equal(await page.evaluate(()=>getComputedStyle(document.body).backgroundColor),'rgb(11, 16, 25)');
     assert.equal(await page.evaluate(()=>getComputedStyle(document.querySelector('#chart')).touchAction),'none');
     assert.equal(await page.locator('.brand-credit').textContent(),'Mini App разработано диджитал бюро YO!BIG');
-    await page.click('[data-target=signals]');
-    for(const [filter,count] of [['ALL',4],['SETUP',1],['SCALP',1],['SMC',1],['LISTING',1],['LONG',3],['SHORT',1]]){
+    await openArchive(page);
+    for(const [filter,count] of [['ALL',2],['SETUP',1],['LISTING',1],['LONG',2],['SHORT',0]]){
       await page.click(`[data-filter="${filter}"]`);
       assert.equal(await page.locator('#signal-history .signal-row').count(),count,filter);
     }
-    await page.click('[data-filter="SMC"]');
-    await page.locator('#signal-history [data-signal-id="102"]').click();
+    assert.equal(await page.locator('[data-filter=SCALP],[data-filter=SMC],[data-signal-id="101"],[data-signal-id="102"]').count(),0);
+    await page.click('[data-filter="LISTING"]');
+    await page.locator('#signal-history [data-signal-id="103"]').click();
     await page.waitForSelector('#alert-body:not([hidden])');
-    assert.equal(await page.locator('#alert-type').textContent(),'SMC-сетап');
-    assert.equal(await page.locator('#alert-levels .detail-metric').count(),3);
+    assert.equal(await page.locator('#alert-type').textContent(),'Листинг');
+    assert.equal(await page.locator('#alert-levels .detail-metric').count(),1);
     await page.setViewportSize({width:320,height:640});
-    await page.click('[data-target=signals]');
+    await openArchive(page);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
     await page.click('[data-target=settings]');
     for(const [lang,copy] of Object.entries({

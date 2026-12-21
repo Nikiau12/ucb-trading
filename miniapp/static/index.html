@@ -11,7 +11,7 @@
   <script src="/static/telegram-web-app.js"></script>
   <script src="https://unpkg.com/lightweight-charts@4.2.2/dist/lightweight-charts.standalone.production.js" integrity="sha384-qQnpH1Chlwm0r93GZ6NgZoEehIelWkhwbBtJMWh0P5wPqySGEt8UjETGKMF0GUdn" crossorigin="anonymous"></script>
   <link rel="stylesheet" href="/static/personal.css?v=20261202-bingx-demo-1">
-  <link rel="stylesheet" href="/static/advisor.css?v=4">
+  <link rel="stylesheet" href="/static/advisor.css?v=5">
 </head>
 <body class="home-light">
   <div class="app-shell">
@@ -42,6 +42,7 @@
           </div>
           <div class="chart-frame loading" id="chart-frame">
             <div class="chart-skeleton" id="chart-skeleton" aria-hidden="true"></div>
+            <div id="chart-error" role="status" hidden></div>
             <div id="chart" aria-label="Bitcoin price chart"></div>
           </div>
           <div class="chart-readout" aria-label="Chart context">
@@ -66,7 +67,7 @@
           <div id="alert-levels" class="plan-levels"></div>
           <p id="alert-note" class="plan-disclaimer"></p>
         </div>
-        <div id="plan-body">
+        <div id="plan-body" hidden>
           <div class="plan-head">
             <p class="home-kicker" data-i18n="tradeSetup">TRADE SETUP</p>
             <div class="plan-identity"><div class="instrument-identity"><span class="coin-dot" id="plan-heading-coin" aria-hidden="true"></span><h1 id="plan-symbol">—</h1></div><span class="side" id="plan-side">LONG</span></div>
@@ -94,45 +95,6 @@
           <button type="button" class="ua-open" id="ua-signal">Разобрать сигнал в UCB AI</button>
           <p class="plan-disclaimer" data-i18n="sizeDisclaimer">The bot calculates the size. You place the order.</p>
         </div>
-      </section>
-
-      <section class="view" id="signals-view" data-view="signals">
-        <div class="page-heading"><div><p class="eyebrow" data-i18n="scanner">MARKET SCANNER</p><h1 data-i18n="signalHistory">Signal history</h1><p class="page-subtitle" data-i18n="signalHistoryNote">These are market signals, not your personal trades. You decide whether to enter.</p></div></div>
-        <details class="signal-preferences" id="signal-preferences-panel" hidden>
-          <summary data-i18n="signalNotifications">Signal notifications</summary>
-          <form id="signal-preferences-form" aria-describedby="signal-preferences-help">
-            <p id="signal-preferences-help" data-i18n="signalPrefsHelp">Choose what the bot sends. Leaving both lists empty pauses new setups, not updates for tracked trades.</p>
-            <fieldset>
-              <legend data-i18n="signalPrefsLong">Longs</legend>
-              <div class="signal-preference-coins">
-                <label><input type="checkbox" name="long" value="BTC_USDT"> BTC</label>
-                <label><input type="checkbox" name="long" value="ETH_USDT"> ETH</label>
-                <label><input type="checkbox" name="long" value="SOL_USDT"> SOL</label>
-              </div>
-            </fieldset>
-            <fieldset>
-              <legend data-i18n="signalPrefsShort">Shorts</legend>
-              <div class="signal-preference-coins">
-                <label><input type="checkbox" name="short" value="BTC_USDT"> BTC</label>
-                <label><input type="checkbox" name="short" value="ETH_USDT"> ETH</label>
-                <label><input type="checkbox" name="short" value="SOL_USDT"> SOL</label>
-              </div>
-            </fieldset>
-            <p id="signal-preferences-status" role="status"></p>
-            <div class="signal-preferences-actions">
-              <button type="submit" class="primary-button" data-i18n="saveSettings">Save settings</button>
-              <button type="button" class="secondary-button" id="reset-signal-preferences" data-i18n="signalPrefsReset">Restore previous delivery</button>
-            </div>
-          </form>
-        </details>
-        <div class="signal-group-toolbar">
-          <details class="signal-group-field"><summary data-i18n="coinGroups">Coin groups</summary><fieldset id="signal-group" aria-describedby="signal-filter-note"><legend class="sr-only" data-i18n="coinGroups">Coin groups</legend></fieldset></details>
-          <button type="button" class="secondary-button signal-filter-reset" id="reset-signal-filters" hidden data-i18n="resetFilters">Reset filters</button>
-        </div>
-        <p class="signal-filter-note" id="signal-filter-note" data-i18n="groupFilterNote">Selected groups apply to signals and bot notifications.</p>
-        <div class="filter-row"><button class="filter selected" data-filter="ALL" data-i18n="all">All</button><button class="filter" data-filter="SETUP" data-i18n="filterTrades">Setups</button><button class="filter" data-filter="LISTING" data-i18n="listing">Listing</button><button class="filter" data-filter="LONG">LONG</button><button class="filter" data-filter="SHORT">SHORT</button></div>
-        <p class="signal-filter-count" id="signal-filter-count" role="status" aria-live="polite" aria-atomic="true"></p>
-        <div id="signal-history" class="signal-list full"></div>
       </section>
 
       <section class="view" id="settings-view" data-view="settings">
@@ -195,7 +157,45 @@
         <section class="account-section account-preferences" aria-labelledby="app-preferences-title">
           <h2 id="app-preferences-title" data-i18n="appPreferences">Preferences</h2>
           <label class="account-preference-row"><span data-i18n="languageLabel">Language</span><select id="language" class="language-select"><option value="en">English</option><option value="ru">Русский</option><option value="de">Deutsch</option><option value="fr">Français</option><option value="es">Español</option></select></label>
-          <div class="account-preference-row"><div><span data-i18n="coinGroups">Coin groups</span><p id="account-group-summary"></p></div><button type="button" class="secondary-button" id="account-groups" data-i18n="chooseGroups">Choose groups</button></div>
+          <details class="signal-preferences" id="signal-preferences-panel" hidden>
+            <summary data-i18n="signalNotifications">Signal notifications</summary>
+            <form id="signal-preferences-form" aria-describedby="signal-preferences-help">
+              <p id="signal-preferences-help" data-i18n="signalPrefsHelp">Choose what the bot sends. Leaving both lists empty pauses new setups, not updates for tracked trades.</p>
+              <fieldset>
+                <legend data-i18n="signalPrefsLong">Longs</legend>
+                <div class="signal-preference-coins">
+                  <label><input type="checkbox" name="long" value="BTC_USDT"> BTC</label>
+                  <label><input type="checkbox" name="long" value="ETH_USDT"> ETH</label>
+                  <label><input type="checkbox" name="long" value="SOL_USDT"> SOL</label>
+                </div>
+              </fieldset>
+              <fieldset>
+                <legend data-i18n="signalPrefsShort">Shorts</legend>
+                <div class="signal-preference-coins">
+                  <label><input type="checkbox" name="short" value="BTC_USDT"> BTC</label>
+                  <label><input type="checkbox" name="short" value="ETH_USDT"> ETH</label>
+                  <label><input type="checkbox" name="short" value="SOL_USDT"> SOL</label>
+                </div>
+              </fieldset>
+              <p id="signal-preferences-status" role="status"></p>
+              <div class="signal-preferences-actions">
+                <button type="submit" class="primary-button" data-i18n="saveSettings">Save settings</button>
+                <button type="button" class="secondary-button" id="reset-signal-preferences" data-i18n="signalPrefsReset">Restore previous delivery</button>
+              </div>
+            </form>
+          </details>
+          <div class="signal-group-toolbar">
+            <details class="signal-group-field"><summary id="account-groups"><span data-i18n="coinGroups">Coin groups</span> <span id="account-group-summary"></span></summary><fieldset id="signal-group" aria-describedby="signal-filter-note"><legend class="sr-only" data-i18n="coinGroups">Coin groups</legend></fieldset></details>
+            <button type="button" class="secondary-button signal-filter-reset" id="reset-signal-filters" hidden data-i18n="resetFilters">Reset filters</button>
+          </div>
+          <p class="signal-filter-note" id="signal-filter-note" data-i18n="groupFilterNote">Selected groups apply to signals and bot notifications.</p>
+          <details id="signal-archive" class="account-panel">
+            <summary data-i18n="signalHistory">Signal history</summary>
+            <p class="account-section-note" data-i18n="signalHistoryNote">These are market signals, not your personal trades. You decide whether to enter.</p>
+            <div class="filter-row"><button class="filter selected" data-filter="ALL" data-i18n="all">All</button><button class="filter" data-filter="SETUP" data-i18n="filterTrades">Setups</button><button class="filter" data-filter="LISTING" data-i18n="listing">Listing</button><button class="filter" data-filter="LONG">LONG</button><button class="filter" data-filter="SHORT">SHORT</button></div>
+            <p class="signal-filter-count" id="signal-filter-count" role="status" aria-live="polite" aria-atomic="true"></p>
+            <div id="signal-history" class="signal-list full"></div>
+          </details>
         </section>
         <section class="referral-panel" id="referral-panel">
           <div class="referral-copy">
@@ -242,7 +242,6 @@
 
     <nav class="bottom-nav" aria-label="Primary">
       <button class="active" data-target="overview"><span data-i18n="overview">Overview</span></button>
-      <button data-target="signals"><span data-i18n="signals">Signals</span></button>
       <button data-target="assistant"><span>UCB AI</span></button>
       <button data-target="diary"><span data-i18n="diary">Journal</span></button>
       <button data-target="settings"><span data-i18n="settings">Account</span></button>
@@ -253,6 +252,6 @@
   <script src="/static/asset-icons.js?v=20261029-2"></script>
   <script src="/static/asset-groups.js?v=20261107-runtime-2"></script>
   <script src="/static/advisor.js?v=4"></script>
-  <script src="/static/app.js?v=20261221-assistant-2"></script>
+  <script src="/static/app.js?v=20261221-overview-1"></script>
 </body>
 </html>
