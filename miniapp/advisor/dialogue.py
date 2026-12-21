@@ -86,8 +86,29 @@ def _profile_fields(q):
     return fields
 
 
+def _asks_bingx_status(text):
+    if not re.search(r"\b(?:bing[ -]?x|бин(?:г[ -]?)?(?:икс|кс))\b", text):
+        return False
+    if re.search(
+        r"\b(?:как (?:мне )?(?:подключить|привязать|настроить|получить|дать)|"
+        r"(?:какие|сколько|покажи|разбери|перечисли)\b.{0,45}\b(?:сделк|позиц)\w*|"
+        r"(?:видишь|читаешь)\b[ ,]+(?:ли ты )?(?:как\b|цен\w*|курс\b|график\b|рынок\b))",
+        text,
+    ):
+        return False
+    return bool(
+        re.search(
+            r"\b(?:(?:есть|имеешь|проверь)\b.{0,40}\bдоступ\b|доступ\b.{0,40}\bесть\b|"
+            r"видишь|читаешь|подключен(?:а|о)?|привязан(?:а|о)?|синхронизируется)\b",
+            text,
+        )
+    )
+
+
 def classify(q, previous=()):
     text = portrait.routing_text(q)
+    if _asks_bingx_status(text):
+        return "bingx_status", None, 30, 12, None
     coins = [
         c for c, v in ALIASES.items() if re.search(r"\b(" + v + r")(?:usdt)?\b", text)
     ]
@@ -293,6 +314,46 @@ def market_text(d, p, coin=None, *, analysis=False):
     )
 
 
+def bingx_status_text(d, p):
+    if not d["connected"]:
+        return "BingX пока не привязан. Подключение доступно во вкладке «Аккаунт»."
+    if not d["active"]:
+        return "BingX привязан, но анализ счёта в UCB AI выключен. Он включается в настройках ассистента."
+    if d.get("status") == "ready":
+        checked = when(d["account_at"], p)
+        lines = [
+            "Да, счёт BingX подключён. UCB AI получает данные USDT-фьючерсов в режиме чтения.",
+            f"Счёт обновлён {checked} ({p.zone}).",
+        ]
+    elif d.get("account_at"):
+        checked = when(d["account_at"], p)
+        lines = [
+            f"BingX привязан. Последний снимок счёта устарел. Он получен {checked} ({p.zone})."
+        ]
+    else:
+        lines = ["BingX привязан, снимок счёта пока недоступен."]
+    report = d.get("journal")
+    if d.get("history_error"):
+        lines.append(
+            "Синхронизация истории сделок завершилась ошибкой. История может быть неполной."
+        )
+    elif not report:
+        lines.append("Первая загрузка истории сделок ещё не завершилась.")
+    else:
+        interval = f"{when(report['since'], p)} — {when(report['updated'], p)}"
+        closed = report["stats"]["count"]
+        certification = (
+            "доступная часть истории" if report["partial"] else "загруженная история"
+        )
+        result = (
+            f"закрытых позиций — {closed}" if closed else "закрытых позиций пока нет"
+        )
+        lines.append(f"USDT-фьючерсы · {certification} за {interval} · {result}.")
+        if report["partial"]:
+            lines.append("История за запрошенный период может быть неполной.")
+    return "\n".join(lines)
+
+
 def account_text(d, p):
     if not d["active"]:
         return "Для личного отчёта подключи BingX на чтение в «Аккаунте» и разреши анализ счёта в настройках AI."
@@ -355,6 +416,8 @@ def journal_text(d, p, scenario=False, *, analysis=False, remembered=None):
             if r["partial"]
             else "За выбранный период нет закрытых позиций."
         )
+        if analysis:
+            lines.append("Источник данных — история USDT-фьючерсов BingX.")
     if s["count"] or w.keys() - {"net"}:
         lines.append(
             f"Денежный результат {shown(w['net'])} USDT · комиссии {shown(w.get('TRADING_FEE', 0))} · фандинг {shown(w.get('FUNDING_FEE', 0))}"
@@ -480,6 +543,8 @@ def stress_text(d, p, q):
 
 
 def evidence(kind, d, p, coin, q="", *, remembered=None):
+    if kind == "bingx_status":
+        return bingx_status_text(d, p)
     if kind == "market":
         result = market_text(d, p, coin, analysis=True)
         if re.search("почему|причин|из-за|why", q, re.I):
@@ -757,13 +822,15 @@ def respond(connect, job):
                 if x["answer"]
                 and x["id"] < ident
                 and (x["kind"] or "").split("|")[0]
-                not in ("remember", "recall", "manage", "portrait")
+                not in ("remember", "recall", "manage", "portrait", "bingx_status")
             ]
             if p.memory
             else []
         )
         kind, coin, days, pause, number = classify(q, prev)
-        intent = memory.intent(q) if memory.enabled(p) else None
+        intent = (
+            memory.intent(q) if kind != "bingx_status" and memory.enabled(p) else None
+        )
         if intent == "remember":
             # Do not persist anything if consent changed, the chat was cleared or
             # another worker took over. Completion and memory commit together.
@@ -799,7 +866,7 @@ def respond(connect, job):
             portrait.candidates(q)
             if memory.enabled(p)
             and not intent
-            and kind not in ("memory", "news", "signal")
+            and kind not in ("memory", "news", "signal", "bingx_status")
             else []
         )
         analysis_question = q
@@ -848,7 +915,12 @@ def respond(connect, job):
         remembered = {}
         if kind == "manage":
             facts = "Ничего не сохранил. Удалить отдельную запись или очистить память можно в настройках UCB AI."
-        elif memory.enabled(p) and kind not in ("memory", "news", "signal"):
+        elif memory.enabled(p) and kind not in (
+            "memory",
+            "news",
+            "signal",
+            "bingx_status",
+        ):
             symbols = (coin,) if coin else scope
             sides = [
                 side
@@ -938,7 +1010,8 @@ def respond(connect, job):
         allowed = (
             p.external
             and models()
-            and kind not in ("memory", "profile", "recall", "manage", "portrait")
+            and kind
+            not in ("memory", "profile", "recall", "manage", "portrait", "bingx_status")
             and not empty_history
             and scope != ()
         )
