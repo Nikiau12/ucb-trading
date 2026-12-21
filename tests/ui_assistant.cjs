@@ -133,7 +133,7 @@ const init=new URLSearchParams(data).toString();
  await diary.getByText('30 дн.',{exact:true}).click();
  await diary.locator('.ua-periods [aria-pressed=true]').filter({hasText:'30 дн.'}).waitFor();
  await page.unroute(emptyRoute);
- let filtered=false;
+ let filtered=false,usdcOnly=false;
  await page.route('**/api/assistant?days=*',async route=>{
    const params=new URL(route.request().url()).searchParams;
    const ts=Math.floor(Date.now()/1000);
@@ -141,7 +141,8 @@ const init=new URLSearchParams(data).toString();
    const large=params.get('days')==='90';
    const pos={coin:'BTC',side:'LONG',unreal:large?1234567.012345:2.35,qty:0.005,entry:46000,stop:45800,loss:1,liquidation_gap:17.3};
    return route.fulfill({json:{active:true,settings:{zone:'UTC'},coins:['BTC','ETH'],account_at:ts,
-     portfolio:{balance:large?12345678.123456:100,equity:large?13580245.135801:102.35,available:89.15,risk_pct:large?null:1,positions:[pos]},alert:{},
+     trading_currencies:['USDC'],usdc_positions:[{coin:'ETH',symbol:'ETH-USDC',currency:'USDC',side:'LONG',unreal:1.25,qty:0.1,entry:1500}],
+     portfolio:{balance:large?12345678.123456:100,equity:large?13580245.135801:102.35,available:89.15,risk_pct:large?null:1,positions:usdcOnly?[]:[pos]},alert:{},
      curve:[100,100.36,99.45,100.07,101.22,100.54,100.96,100.15,100.62,101.48,101.24,102.08,101.7,102.35]
        .map((equity,i)=>({equity:large?12345678.123456+equity:equity,at:ts-(13-i)*3600})),
      journal:{since:ts-86400*Number(params.get('days')),updated:ts,stats:{count:3,net:-1.6,drawdown:3,wins:1,loss_streak:2,win_rate:33.33,expectancy:-0.533,profit_factor:0.47},
@@ -159,7 +160,7 @@ const init=new URLSearchParams(data).toString();
  await page.getByText('Неизвестен',{exact:true}).waitFor();
  await page.locator('#diary .ua-position').first().click();
  await page.locator('#diary .ua-position').last().click();
- await page.getByText('Объём',{exact:true}).waitFor();
+ await page.getByText('Объём',{exact:true}).filter({visible:true}).waitFor();
  await page.getByText('Вход / выход',{exact:true}).waitFor();
  await check('ua-diary-long');
  await page.getByText('7 дн.',{exact:true}).click();
@@ -171,6 +172,14 @@ const init=new URLSearchParams(data).toString();
  assert.ok(filtered);
  assert(Math.abs((await filterBar.boundingBox()).y-initialY)<2,'filter bar moved after selecting a coin');
  await check('ua-diary-report');
+ await diary.getByText('В истории закрытий за 30 дней · USDC',{exact:true}).waitFor();
+ await diary.getByText('ETH-USDC',{exact:true}).waitFor();
+ await diary.getByText('+1,25 USDC',{exact:true}).waitFor();
+ usdcOnly=true;
+ await refreshHistory();
+ await diary.getByRole('button',{name:'USDC',exact:true,pressed:true}).waitFor();
+ await diary.getByText('BTC-USDC',{exact:true}).waitFor();
+ usdcOnly=false;
  await diary.getByRole('button',{name:'USDC',exact:true}).click();
  await diary.getByText('BTC-USDC',{exact:true}).waitFor();
  await diary.getByText('+2,5 USDC',{exact:true}).waitFor();

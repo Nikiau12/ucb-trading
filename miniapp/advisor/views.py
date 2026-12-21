@@ -94,6 +94,7 @@ def dashboard(
         feed_errors=failures,
         alert={},
         portfolio=None,
+        usdc_positions=None,
         journal=None,
         journal_usdc=None,
         usdc_history_error=False,
@@ -113,6 +114,7 @@ def dashboard(
                 account_at=int(at.timestamp()) if at else None,
                 history_error=bool(error),
                 portfolio=snap if ok else None,
+                usdc_positions=snap.get("usdc_positions") if ok else None,
                 status="ready" if ok else "stale" if at or failed else "pending",
             )
             limits = None
@@ -171,5 +173,14 @@ def dashboard(
                     currency="USDC",
                 )
                 result["journal_usdc"] = report
+        result["trading_currencies"] = [
+            value
+            for (value,) in db.execute(
+                """SELECT DISTINCT COALESCE(fields->>'currency','USDT')
+                   FROM advisor_records WHERE uid=%s AND category='trade' AND ts>=%s
+                   AND COALESCE(fields->>'currency','USDT') IN ('USDT','USDC') ORDER BY 1""",
+                (uid, now - 30 * market.DAY),
+            )
+        ]
     result["news"] = feeds.select(events, now, [focus] if focus else watch)
     return result

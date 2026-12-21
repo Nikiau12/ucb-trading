@@ -63,7 +63,46 @@ def snapshot(client):
         orders = rows(client.get(ORD), "orders") if positions else []
     except AccountUnavailable:
         orders = None
-    return portfolio(wallet, positions, orders)
+    result = portfolio(wallet, positions, orders)
+    try:
+        result["usdc_positions"] = usdc_positions(client)
+    except (AccountUnavailable, ValueError, TypeError):
+        result["usdc_positions"] = None
+    return result
+
+
+def usdc_positions(client):
+    positions = []
+    for raw in rows(client.get(POS, currency="USDC"), "positions"):
+        symbol = raw.get("symbol", "")
+        if not isinstance(symbol, str) or not symbol:
+            raise AccountUnavailable("position symbol")
+        if not re.fullmatch(r"[A-Z0-9]{1,25}-USDC", symbol):
+            continue
+        if raw.get("currency") not in (None, "", "USDC"):
+            raise AccountUnavailable("settlement currency")
+        quantity = num(raw.get("positionAmt"))
+        if quantity is None:
+            raise AccountUnavailable("position size")
+        if quantity == 0:
+            continue
+        side = raw.get("positionSide")
+        if side == "BOTH":
+            side = "LONG" if quantity > 0 else "SHORT"
+        if side not in ("LONG", "SHORT"):
+            raise AccountUnavailable("position side")
+        positions.append(
+            dict(
+                symbol=symbol,
+                coin=symbol.removesuffix("-USDC"),
+                currency="USDC",
+                side=side,
+                qty=abs(quantity),
+                entry=num(raw.get("avgPrice")),
+                unreal=num(raw.get("unrealizedProfit")),
+            )
+        )
+    return positions
 
 
 def windowed(client, path, start, end, symbol="", depth=0, *, currency="USDT"):
@@ -297,7 +336,7 @@ def update_account(connect, uid):
                 )
             },
         )
-    sync_usdc_history(connect, reader, uid, epoch, t)
+    sync_usdc_history(connect, reader, uid, epoch, t, snap.get("usdc_positions") or ())
     retry_from, retry_at = retry or (None, None)
     retrying = retry_from and retry_at and retry_at <= utc(t)
     if last and t - last < 120 and not retrying:
@@ -370,7 +409,7 @@ def update_account(connect, uid):
             memory.learn_safely(db, uid)
 
 
-def sync_usdc_history(connect, reader, uid, epoch, now):
+def sync_usdc_history(connect, reader, uid, epoch, now, active=()):
     with connect() as db:
         row = db.execute(
             """SELECT history_at,retry_from,retry_at
@@ -392,7 +431,7 @@ def sync_usdc_history(connect, reader, uid, epoch, now):
         else now - 30 * DAY,
     )
     try:
-        records, complete = history(reader, start, now, currency="USDC")
+        records, complete = history(reader, start, now, active, currency="USDC")
     except (AccountUnavailable, TypeError, ValueError, KeyError):
         records, complete = {}, False
     with connect() as db:
