@@ -270,6 +270,9 @@ window.ucbAdvisor=(()=>{
         if(d.connected){configure();showView('assistant')}else showView('settings');
       },'ua-go');return;
     }
+    if(d.trading_currencies?.length){
+      sub(root,'В истории закрытий за 30 дней · '+d.trading_currencies.join(' и '));
+    }
     const a=d.portfolio;
     const account=box(root,'Открытые позиции · USDT');
     if(a){
@@ -289,6 +292,17 @@ window.ucbAdvisor=(()=>{
       if(!a.positions.length)sub(account,'Открытых позиций нет.');
       sub(account,'Риск от цены входа без учёта комиссий и проскальзывания. Стоп может исполниться по другой цене.');
     }else sub(account,d.status==='pending'?'Идёт первая синхронизация. Обнови через минуту.':'Нет свежей сверки с биржей. Проверь подключение.');
+    if(d.usdc_positions?.length){
+      const usdc=box(root,'Открытые позиции · USDC');
+      for(const r of d.usdc_positions){
+        const detail=positionDetails(usdc,r,r.unreal);
+        row(detail,'Объём',num(r.qty));
+        row(detail,'Вход, USDC',num(r.entry));
+      }
+      hydrateCoinIcons(usdc);
+    }else if(a && d.usdc_positions===null){
+      sub(account,'Данные об открытых позициях USDC пока недоступны.');
+    }
     if(d.curve?.length>=2){
       const curve=box(root,'Капитал счёта · USDT');
       const points=d.curve;
@@ -328,7 +342,11 @@ window.ucbAdvisor=(()=>{
     for(const coin of d.coins||[])coins.add(new Option(coin,coin));
     coins.value=focus;
     coins.onchange=()=>{focus=coins.value;open('diary',true)};
-    const currency=journalCurrency||(d.journal_usdc?.stats.count&&!d.journal?.stats.count?'USDC':'USDT');
+    const activeUsdc=d.usdc_positions?.length&&!a?.positions.length;
+    const activeUsdt=a?.positions.length&&Array.isArray(d.usdc_positions)&&!d.usdc_positions.length;
+    const onlyUsdc=d.journal_usdc?.stats.count&&!d.journal?.stats.count ||
+      d.trading_currencies?.length===1&&d.trading_currencies[0]==='USDC'&&!d.journal?.stats.count;
+    const currency=journalCurrency||(activeUsdc||(!activeUsdt&&onlyUsdc)?'USDC':'USDT');
     const currencies=el(report,'div','ua-periods ua-currencies');
     currencies.setAttribute('role','group');currencies.setAttribute('aria-label','Валюта фьючерсов');
     for(const value of ['USDT','USDC']){

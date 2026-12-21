@@ -105,9 +105,20 @@ def _asks_bingx_status(text):
     )
 
 
+def _asks_trading_currency(text):
+    question = re.search(
+        r"\b(?:в как(?:ой|их) валют\w*|кака(?:я|ие) валют\w*|usdt или usdc|usdc или usdt)\b",
+        text,
+    )
+    personal = re.search(
+        r"\b(?:торгую|торговал[аи]?|мо(?:ей|их|и) (?:сдел[ко]|торг|позиц)\w*)\b", text
+    )
+    return bool(question and personal)
+
+
 def classify(q, previous=()):
     text = portrait.routing_text(q)
-    if _asks_bingx_status(text):
+    if _asks_bingx_status(text) or _asks_trading_currency(text):
         return "bingx_status", None, 30, 12, None
     coins = [
         c for c, v in ALIASES.items() if re.search(r"\b(" + v + r")(?:usdt)?\b", text)
@@ -330,7 +341,7 @@ def bingx_status_text(d, p):
     if d.get("status") == "ready":
         checked = when(d["account_at"], p)
         lines = [
-            "Да, счёт BingX подключён. UCB AI получает историю USDT- и USDC-фьючерсов в режиме чтения.",
+            "Да, счёт BingX подключён. UCB AI получает позиции и историю USDT- и USDC-фьючерсов в режиме чтения.",
             f"Счёт обновлён {checked} ({p.zone}).",
         ]
     elif d.get("account_at"):
@@ -369,6 +380,27 @@ def bingx_status_text(d, p):
         )
     elif "journal_usdc" in d:
         lines.append("История USDC-фьючерсов ещё загружается.")
+    if "trading_currencies" in d:
+        open_usdt = (d.get("portfolio") or {}).get("positions")
+        open_usdc = d.get("usdc_positions")
+        active = [
+            currency
+            for currency, positions in (("USDT", open_usdt), ("USDC", open_usdc))
+            if positions
+        ]
+        if active:
+            lines.append("Валюта открытых позиций · " + " и ".join(active) + ".")
+        elif open_usdt is not None and open_usdc is not None:
+            lines.append("Открытых позиций USDT и USDC сейчас нет.")
+        if open_usdc is None:
+            lines.append("Сведения об открытых позициях USDC пока недоступны.")
+        recent = d["trading_currencies"]
+        if recent:
+            lines.append(
+                "В доступной истории закрытий за 30 дней · " + " и ".join(recent) + "."
+            )
+        elif not active:
+            lines.append("Валюта торговли пока не определена.")
     return "\n".join(lines)
 
 
@@ -379,7 +411,7 @@ def account_text(d, p):
     if not a:
         return "Нет свежей сверки с BingX. Открытые позиции и суммарный риск сейчас неизвестны."
     lines = [
-        f"Счёт BingX · {when(d['account_at'], p)} {p.zone}",
+        f"Счёт BingX · USDT · {when(d['account_at'], p)} {p.zone}",
         f"Баланс {shown(a['balance'])} USDT · капитал {shown(a['equity'])} · доступно {shown(a['available'])}",
         f"Позиций {len(a['positions'])} · расчёт до подтверждённых стопов от цены входа {shown(a['known'])} USDT",
     ]
@@ -401,6 +433,21 @@ def account_text(d, p):
     lines.append(
         "Расчёт до комиссий и проскальзывания. Срабатывание стопа не подтверждает исполнение."
     )
+    if "usdc_positions" in d:
+        usdc = d["usdc_positions"]
+        if usdc is None:
+            lines.append("Сведения об открытых позициях USDC пока недоступны.")
+        elif usdc:
+            lines.append(
+                f"Открыто позиций USDC · {len(usdc)}. Расчёт риска выше относится к USDT."
+            )
+            for position in usdc[:10]:
+                lines.append(
+                    f"{position['symbol']} {position['side']} · вход {shown(position['entry'])} USDC"
+                    f" · результат открытой позиции {shown(position['unreal'])} USDC"
+                )
+        else:
+            lines.append("Открытых позиций USDC сейчас нет.")
     return "\n".join(lines)
 
 
@@ -1130,8 +1177,9 @@ def respond(connect, job):
         try:
             analysis_kind = kind
             if kind in ("risk", "stress", "portfolio") and not (
-                d.get("portfolio") or {}
-            ).get("positions"):
+                (d.get("portfolio") or {}).get("positions")
+                or (kind == "portfolio" and d.get("usdc_positions"))
+            ):
                 analysis_kind = None
             comment, used_model = explain(
                 q,

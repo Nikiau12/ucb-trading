@@ -386,6 +386,18 @@ def test_bingx_connection_question_uses_the_account_status(q):
 
 
 @pytest.mark.parametrize(
+    "question",
+    [
+        "В какой валюте я торгую?",
+        "Я торгую в USDT или USDC?",
+        "Какая валюта у моих сделок?",
+    ],
+)
+def test_trading_currency_questions_use_connected_account(question):
+    assert dialogue.classify(question)[:3] == ("bingx_status", None, 30)
+
+
+@pytest.mark.parametrize(
     "q",
     [
         "Разбери мои сделки по BTC на BingX за неделю",
@@ -437,6 +449,106 @@ def test_bingx_connection_answer_uses_sync_state_without_model(connect, monkeypa
     stale = memory_ask(connect, q)
     assert "снимок счёта устарел" in stale and "ошибкой" in stale
     assert "закрытых позиций пока нет" not in stale
+
+
+@pytest.mark.parametrize(
+    "open_usdt,open_usdc,closed_currency",
+    [
+        (True, False, None),
+        (False, True, "USDT"),
+        (True, True, "USDC"),
+        (False, False, "USDC"),
+        (False, False, None),
+        (True, None, None),
+    ],
+)
+def test_trading_currency_is_inferred_from_positions_and_history(
+    connect, monkeypatch, position, open_usdt, open_usdc, closed_currency
+):
+    pos_usdc = dict(position, symbol="BTC-USDC", currency="USDC")
+
+    def read(_, path, **params):
+        if path == broker.BAL:
+            return [
+                dict(asset=currency, balance="100", equity="100")
+                for currency in ("USDT", "USDC")
+            ]
+        if path == broker.POS:
+            if params["currency"] == "USDC":
+                if open_usdc is None:
+                    raise broker.AccountUnavailable("fixture")
+                # A zero position and an unrelated USDT row do not establish USDC activity.
+                return (
+                    [pos_usdc]
+                    if open_usdc
+                    else [position, dict(pos_usdc, positionAmt="0")]
+                )
+            return [position] if open_usdt else []
+        if path == broker.ORD:
+            return []
+        if path == broker.CASH:
+            return None
+        if path in (broker.TRADES, broker.FILLS):
+            return []
+        raise AssertionError(path)
+
+    monkeypatch.setattr(broker.Reader, "get", read)
+    with connect() as db:
+        fixture_view(db)
+    broker.update_account(connect, 101)
+    now = int(time.time())
+    with connect() as db:
+        settings, _ = store.profile(db, 101)
+        if closed_currency:
+            broker.write_records(
+                db,
+                101,
+                {
+                    ("trade", "closed"): dict(
+                        ts=now - 200,
+                        opened=now - 500,
+                        closed=now - 200,
+                        net=1.5,
+                        coin="ETH",
+                        symbol=f"ETH-{closed_currency}",
+                        currency=closed_currency,
+                        side="LONG",
+                        id="closed",
+                    )
+                },
+            )
+        d = views.dashboard(db, 101, settings, focus="BTC")
+        assert len(d["portfolio"]["positions"]) == int(open_usdt)
+        assert d["portfolio"]["balance"] == 100
+        actual = d["usdc_positions"]
+        if open_usdc is None:
+            assert actual is None
+        elif open_usdc:
+            assert [(r["symbol"], r["currency"], r["side"]) for r in actual] == [
+                ("BTC-USDC", "USDC", "LONG")
+            ]
+            assert "risk_pct" not in actual[0]
+        else:
+            assert actual == []
+        assert d["trading_currencies"] == ([closed_currency] if closed_currency else [])
+        if open_usdc:
+            account = dialogue.account_text(d, settings)
+            assert (
+                "BTC-USDC LONG" in account
+                and "Расчёт риска выше относится к USDT" in account
+            )
+    answer = memory_ask(connect, "В какой валюте я торгую?")
+    currencies = [
+        c for c, opened in (("USDT", open_usdt), ("USDC", open_usdc)) if opened
+    ]
+    if currencies:
+        assert "Валюта открытых позиций · " + " и ".join(currencies) in answer
+    elif not closed_currency:
+        assert "Валюта торговли пока не определена." in answer
+    if closed_currency:
+        assert f"В доступной истории закрытий за 30 дней · {closed_currency}." in answer
+    if open_usdc is None:
+        assert "Сведения об открытых позициях USDC пока недоступны." in answer
 
 
 def test_account_import_replay_and_stale(connect, monkeypatch, position, order):
