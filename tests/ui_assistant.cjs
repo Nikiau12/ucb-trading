@@ -24,11 +24,32 @@ const init=new URLSearchParams(data).toString();
   return r.continue();
  });
  await page.goto(base+'/?view=assistant');
+ const filterBar=page.locator('#diary .ua-filters');
+ const showFilters=()=>filterBar.evaluate(x=>window.scrollBy(0,x.getBoundingClientRect().top-136));
  const check=async(label)=>{
   for(const width of [320,375,390,430,766,980]){
    await page.setViewportSize({width,height:830});
+   if(label==='ua-diary-report')await showFilters();
+   if(label==='ua-diary-long')await page.evaluate(()=>window.scrollTo(0,0));
    const app=await page.evaluate(()=>[innerWidth,document.documentElement.scrollWidth]);
    assert(app[1]<=app[0]+1,'overflow '+label+' '+app);
+   if(label.startsWith('ua-diary')||label==='ua-equity'||label==='ua-scenario'){
+     const layout=await page.locator('#diary').evaluate(root=>{
+       const panels=[...root.querySelectorAll('.ua-box,.ua-stat')];
+       return {
+         flat:panels.every(x=>{
+           const s=getComputedStyle(x);
+           return !parseFloat(s.paddingLeft)&&!parseFloat(s.borderLeftWidth)&&s.backgroundColor==='rgba(0, 0, 0, 0)';
+         }),
+         widths:[...root.querySelectorAll('.ua-box,.ua-grid,.ua-filters,svg,.ua-box>.ua-go')].map(x=>x.getBoundingClientRect().width),
+         rows:new Set([...root.querySelectorAll('.ua-periods button')].map(x=>x.getBoundingClientRect().top)).size,
+         fits:[...root.querySelectorAll('.ua-stat,.ua-ends,.ua-position,.ua-row,summary')].every(x=>x.scrollWidth<=x.clientWidth+1)
+       };
+     });
+     assert(layout.flat&&layout.fits,'framed or clipped journal at '+width);
+     assert(layout.widths.length&&layout.widths.every(n=>n===width-(width<=370?20:24)),'unexpected journal inset at '+width);
+     assert(layout.rows<=1,'wrapped period controls');
+   }
    if(label==='ua-settings'){
      const field=await page.locator('[name="goal"]').boundingBox();
      assert(field.width>=width-24,'double inset at '+width);
@@ -69,17 +90,35 @@ const init=new URLSearchParams(data).toString();
    const params=new URL(route.request().url()).searchParams;
    const ts=Math.floor(Date.now()/1000);
    filtered=params.get('coin')==='BTC'&&params.get('days')==='7';
-   return route.fulfill({json:{active:true,settings:{zone:'UTC'},coins:['BTC','ETH'],account_at:ts,portfolio:{balance:100,equity:98.4,available:89.15,risk_pct:1.23,positions:[]},alert:{},
-     curve:[100,103,99,101,98.4].map((equity,i)=>({equity,at:ts-(4-i)*3600})),
-     journal:{since:ts-86400,updated:ts,stats:{count:3,net:-1.6,drawdown:3,wins:1,loss_streak:2,win_rate:33.33},wallet:{net:-1.7,TRADING_FEE:-.1},days:{},scenario:{skipped:1,wins:1,net:-1,drawdown:2},observations:[],groups:{},trades:[]}}});
+   const large=params.get('days')==='90';
+   const pos={coin:'BTC',side:'LONG',unreal:large?1234567.012345:2.35,qty:0.005,entry:46000,stop:45800,loss:1,liquidation_gap:17.3};
+   return route.fulfill({json:{active:true,settings:{zone:'UTC'},coins:['BTC','ETH'],account_at:ts,
+     portfolio:{balance:large?12345678.123456:100,equity:large?13580245.135801:102.35,available:89.15,risk_pct:large?null:1,positions:[pos]},alert:{},
+     curve:[100,100.36,99.45,100.07,101.22,100.54,100.96,100.15,100.62,101.48,101.24,102.08,101.7,102.35]
+       .map((equity,i)=>({equity:large?12345678.123456+equity:equity,at:ts-(13-i)*3600})),
+     journal:{since:ts-86400*Number(params.get('days')),updated:ts,stats:{count:3,net:-1.6,drawdown:3,wins:1,loss_streak:2,win_rate:33.33,expectancy:-0.533,profit_factor:0.47},
+       wallet:{net:-1.7,TRADING_FEE:-.1},days:{},scenario:{skipped:1,wins:1,net:-1,drawdown:2},observations:[],groups:{},
+       trades:[{id:'01',coin:'BTC',side:'SHORT',opened:ts-7200,closed:ts-3600,entry:45000,exit:large?12345678.123456:45100,net:-1,phase:'R'}]}}});
  });
  await page.getByText('Обновить',{exact:true}).filter({visible:true}).first().click();
  await page.locator('#diary svg').waitFor();
  await check('ua-equity');
+ await page.getByText('90 дн.',{exact:true}).click();
+ await page.getByText('Неизвестен',{exact:true}).waitFor();
+ await page.locator('#diary .ua-position').first().click();
+ await page.locator('#diary .ua-position').last().click();
+ await page.getByText('Объём',{exact:true}).waitFor();
+ await page.getByText('Вход / выход',{exact:true}).waitFor();
+ await check('ua-diary-long');
  await page.getByText('7 дн.',{exact:true}).click();
+ await page.locator('#diary .ua-periods [aria-pressed=true]').filter({hasText:'7 дн.'}).waitFor();
+ await showFilters();
+ const initialY=(await filterBar.boundingBox()).y;
  await page.locator('#diary select').selectOption('BTC');
  await page.getByText('Результат · BTC',{exact:true}).waitFor();
  assert.ok(filtered);
+ assert(Math.abs((await filterBar.boundingBox()).y-initialY)<2,'filter bar moved after selecting a coin');
+ await check('ua-diary-report');
  await page.getByText('Если пропускать повторные входы').click();
  await check('ua-scenario');
  await page.locator('[data-target="assistant"]').click();
