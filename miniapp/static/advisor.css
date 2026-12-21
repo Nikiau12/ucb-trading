@@ -1,7 +1,5 @@
 .home-light .bottom-nav{grid-template-columns:repeat(4,minmax(0,1fr));gap:3px;padding-inline:8px}
 .home-light .bottom-nav button{padding-inline:2px;min-width:0;overflow-wrap:anywhere;font-size:clamp(10px,2.94vw,13px)}
-.home-light .bottom-nav button[data-target=assistant]{letter-spacing:.03em;background:var(--blue-soft);color:var(--blue);font-weight:700;border-radius:22px}
-.home-light .bottom-nav button[data-target=assistant].active{background:var(--blue);color:var(--bg)}
 #account-groups{color:var(--text);min-height:44px}
 #account-group-summary{font-weight:400;color:var(--muted);margin-left:6px}
 #settings-view .signal-preferences{border:0;border-bottom:1px solid var(--line);border-radius:0;background:none;margin:4px 0}

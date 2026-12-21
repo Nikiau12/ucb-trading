@@ -134,12 +134,12 @@ window.ucbAdvisor=(()=>{
     const provider=field(form,'external','Разрешаю передавать в UCB AI мои вопросы, связанные с ними сводки, заметку и контекст беседы','check');
     const voice=field(form,'voice','Разрешаю передавать в UCB AI мои голосовые сообщения для расшифровки','check');
     if(!d.capabilities.openai){
-      sub(form,'OpenAI не подключён. Доступны локальные расчёты и сводки UCB.');
+      sub(form,'Внешний сервис не подключён. Доступны локальные расчёты и сводки UCB.');
       provider.disabled=!provider.checked;
     }
     provider.onchange=()=>{if(!provider.checked)voice.checked=false;voice.disabled=!provider.checked};
     provider.onchange();
-    sub(form,'UCB AI передаёт данные для обработки в OpenAI. Голосовые из Telegram — до 3 минут. UCB AI не сохраняет аудио.');
+    sub(form,'UCB AI передаёт данные внешнему сервису для обработки. Голосовые сообщения из Telegram — до 3 минут. UCB AI не сохраняет аудио.');
     sub(form,'Служебные журналы UCB AI могут храниться до 30 дней. Не отправляй ключи и пароли.');
     const caps=details(form,'Мои ограничения');
     sub(caps,'Лимит на одну сделку берётся из аккаунта. Пустое поле отключает соответствующую проверку.');
