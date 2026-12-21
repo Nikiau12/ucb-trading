@@ -370,6 +370,75 @@ def test_empty_history_recovers_and_answers_without_inventing_trades(
         assert "В загруженной части" in dialogue.journal_text(stale, p)
 
 
+@pytest.mark.parametrize(
+    "q",
+    [
+        "У тебя есть доступ к BingX моему ?",
+        "Ты видишь мои сделки на BingX?",
+        "Подключён ли мой аккаунт Бинг Икс?",
+        "Можешь проверить, есть ли доступ к моему BingX?",
+        "Ты подключен к моему Бинкс?",
+    ],
+)
+def test_bingx_connection_question_uses_the_account_status(q):
+    prev = [{"kind": "journal|ETH|7|"}]
+    assert dialogue.classify(q, prev)[:3] == ("bingx_status", None, 30)
+
+
+@pytest.mark.parametrize(
+    "q",
+    [
+        "Разбери мои сделки по BTC на BingX за неделю",
+        "Какие сделки ты видишь на BingX за неделю?",
+        "Покажи закрытые позиции ETH на BingX",
+        "Как подключить аккаунт BingX?",
+        "Как дать доступ к моему BingX?",
+        "Что с рынком BTC на BingX?",
+        "Видишь, как растёт BTC на BingX?",
+        "Ты видишь цену BTC на BingX?",
+    ],
+)
+def test_bingx_connection_question_keeps_other_requests(q):
+    assert dialogue.classify(q)[0] != "bingx_status"
+
+
+def test_bingx_connection_answer_uses_sync_state_without_model(connect, monkeypatch):
+    q = "У тебя есть доступ к BingX моему ?"
+    monkeypatch.setenv("OPENAI_API_KEY", "offline")
+    monkeypatch.setattr(
+        dialogue, "explain", lambda *a, **kw: pytest.fail("model called")
+    )
+    with connect() as db:
+        store.save(db, 101, store.Preferences(external=True))
+    assert "пока не привязан" in memory_ask(connect, q)
+    with connect() as db:
+        key = bingx_account.encrypt_credentials(101, "test-read-key", "local-secret")
+        db.execute(
+            "INSERT INTO bingx_accounts(telegram_user_id,credentials,key_hint) VALUES(101,%s,'demo')",
+            (key,),
+        )
+    assert "анализ счёта в UCB AI выключен" in memory_ask(connect, q)
+    with connect() as db:
+        store.save(db, 101, store.Preferences(account=True, external=True))
+    assert "снимок счёта пока недоступен" in memory_ask(connect, q)
+    with connect() as db:
+        db.execute(
+            """UPDATE advisor_accounts
+            SET snapshot='{"positions":[],"balance":1234.5,"known":0}'::jsonb, as_of=now(),
+                history_at=now(),history_from=now()-interval '33 days' WHERE uid=101"""
+        )
+    ready = memory_ask(connect, q)
+    assert "в режиме чтения" in ready and "закрытых позиций пока нет" in ready
+    assert "1234.5" not in ready and "USDT-фьючерсы" in ready
+    with connect() as db:
+        db.execute(
+            "UPDATE advisor_accounts SET history_error=true,as_of=now()-interval '10 minutes'"
+        )
+    stale = memory_ask(connect, q)
+    assert "снимок счёта устарел" in stale and "ошибкой" in stale
+    assert "закрытых позиций пока нет" not in stale
+
+
 def test_account_import_replay_and_stale(connect, monkeypatch, position, order):
     now = int(time.time())
     calls = []
