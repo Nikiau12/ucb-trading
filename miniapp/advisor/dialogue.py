@@ -42,6 +42,50 @@ def transcribe(audio):
     return r.json()["text"].strip()
 
 
+def _profile_fields(q):
+    """Identify explicit reads of saved preferences, separate from trade analysis."""
+    text = " ".join(q.lower().replace("ё", "е").split())
+    if re.search(
+        r"\b(?:если|запомни|напоминай|измени|поменяй|обнови|установи|поставь|"
+        r"посоветуй|подбери|выбрать|подойдет|рассчитай|разбери|проанализируй|"
+        r"что такое|рассчитать|изменить|поменять|"
+        r"по (?:моим )?сделкам|по истории|открыт\w*|фактическ\w*|средн\w* риск|"
+        r"текущ\w* позиц\w*)\b",
+        text,
+    ):
+        return set()
+    personal = re.search(
+        r"\b(?:мо(?:й|я|и|ю|ем|их|его|ей|им|ими)|у меня|я|помнишь|напомни|"
+        r"профил\w*|настройк\w*)\b",
+        text,
+    )
+    fields = set()
+    per_trade = re.search(
+        r"\b(?:на (?:(?:одну|каждую|1) )?(?:сделку|позицию)|"
+        r"в (?:одной|каждой) (?:сделке|позиции))\b",
+        text,
+    )
+    if per_trade and re.search(r"\bриск(?:а|ую|ом)?\b", text):
+        fields.add("per_trade")
+    # A price target for a trade is different from the goal saved in the profile.
+    if (
+        re.search(r"\bцел(?:ь|и|ей|ям|ями|ях|ью)\b", text)
+        and (personal or re.fullmatch(r"(?:а )?цели(?: и предпочтения)?[?.!]*", text))
+        and ("per_trade" in fields or not re.search(r"\b(?:сделк|позиц|сигнал)", text))
+    ):
+        fields.add("goal")
+    if (
+        re.search(r"\bстил(?:ь|я|е|ем|ю)\b", text)
+        and not re.search(r"\b(?:ответ|общени|переписк)", text)
+        and (
+            personal
+            or re.fullmatch(r"(?:а )?стиль(?: торговли| трейдинга)?[?.!]*", text)
+        )
+    ):
+        fields.add("trading")
+    return fields
+
+
 def classify(q, previous=()):
     text = q.lower().replace("ё", "е")
     coins = [
@@ -86,17 +130,23 @@ def classify(q, previous=()):
         if re.search(pattern, text):
             kind = category
             break
+    if (
+        not coins
+        and kind in ("chat", "risk", "journal", "portfolio")
+        and _profile_fields(text)
+    ):
+        kind = "profile"
     follow = bool(
         re.match(
             r"^(а |и |почему|подробнее|там |тогда|ещ[её]|объясни|and |why|what about)",
             text,
         )
     )
-    if previous and follow:
+    if previous and follow and kind != "profile":
         old = previous[-1].get("kind", "") or ""
         values = old.split("|")
         if len(values) == 4:
-            if kind == "chat":
+            if kind == "chat" and not (values[0] == "profile" and coins):
                 kind = values[0]
             if not coins and not re.search("все|весь|общ|портфел|суммар", text):
                 coin = values[1] or None
@@ -340,6 +390,32 @@ def evidence(kind, d, p, coin, q=""):
                 )
         return result
     if kind == "profile":
+        fields = _profile_fields(q)
+        lines = []
+        if "goal" in fields:
+            lines.append(
+                f"Твои цели и предпочтения из профиля\n«{p.goal}»"
+                if p.goal
+                else "Цель в профиле пока не указана."
+            )
+        if "trading" in fields:
+            style = p.trading
+            if style in ("среднесрочная", "долгосрочная"):
+                style += " торговля"
+            lines.append(
+                f"Твой стиль по настройкам — {style}."
+                if style
+                else "Стиль торговли в профиле пока не указан."
+            )
+        if "per_trade" in fields:
+            pct = d["per_trade"]
+            lines.append(
+                f"В настройках аккаунта риск на сделку — {shown(pct).replace('.', ',')}%."
+                if pct is not None
+                else "Риск на сделку в аккаунте не указан."
+            )
+        if lines:
+            return "\n".join(lines)
         return "\n".join(
             [
                 f"Часовой пояс · {p.zone}",
