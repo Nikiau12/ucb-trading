@@ -530,6 +530,15 @@ def test_signal_owner_and_profile(connect):
         db.execute("UPDATE signals SET source='personal_scanner' WHERE id=%s", (tid,))
         assert not views.signal(db, 9, tid)
         assert views.signal(db, 8, tid)["entry"] == 40
+        assert not views.signal(db, 8)
+        db.execute(
+            "INSERT INTO signal_lifecycle(signal_id,status,entry_expires_at) VALUES(%s,'active',now()+interval '1 day')",
+            (tid,),
+        )
+        assert views.signal(db, 8)["id"] == tid
+        db.execute("UPDATE signal_lifecycle SET status='stopped' WHERE signal_id=%s", (tid,))
+        assert not views.signal(db, 8)
+        assert views.signal(db, 8, tid)["status"] == "stopped"
         p, _ = store.profile(db, 8)
         assert "заметка" in dialogue.evidence(
             "profile", views.dashboard(db, 8, p), p, None

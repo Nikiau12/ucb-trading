@@ -1,3 +1,4 @@
+const {localChart,openArchive}=require('./miniapp_browser.cjs');
 // Local-only browser regression: every market must own its price scale and levels.
 // API responses are synthetic; no exchange, Telegram, database, or payment calls.
 const {chromium}=require('playwright');
@@ -29,6 +30,7 @@ const signals=Object.entries(prices).map(([symbol,price],index)=>({
   const browser=await chromium.launch({headless:true,channel:'chrome'});
   try{
     const page=await browser.newPage({viewport:{width:390,height:844},deviceScaleFactor:2});
+    await localChart(page);
     const errors=[];
     let delayEth=false;
     page.on('pageerror',error=>errors.push(error.message));
@@ -49,7 +51,7 @@ const signals=Object.entries(prices).map(([symbol,price],index)=>({
     let manuallyScaled=false;
     for(const symbol of ['ETH_USDT','BTC_USDT','SOL_USDT','LTC_USDT','XRP_USDT','HBAR_USDT','DOGE_USDT','SHIB_USDT','ETH_USDT','BTC_USDT']){
       const id=signals.find(signal=>signal.symbol===symbol).id;
-      await page.click('[data-target=signals]');
+      await openArchive(page);
       await page.locator(`#signal-history [data-signal-id="${id}"]`).click();
       await page.waitForFunction(expected=>overviewChart?.key===`${expected}:4h:latest`,symbol);
       const chart=await page.evaluate(()=>{
@@ -81,9 +83,9 @@ const signals=Object.entries(prices).map(([symbol,price],index)=>({
       }
     }
     delayEth=true;
-    await page.click('[data-target=signals]');
+    await openArchive(page);
     await page.locator('#signal-history [data-signal-id="2"]').click();
-    await page.click('[data-target=signals]');
+    await openArchive(page);
     await page.locator('#signal-history [data-signal-id="1"]').click();
     await page.waitForFunction(()=>overviewChart?.key==='BTC_USDT:4h:latest');
     await page.waitForTimeout(350);

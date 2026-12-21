@@ -1,3 +1,4 @@
+const {openArchive}=require('./miniapp_browser.cjs');
 // All network data is synthetic. No real account, trade or notification.
 const {chromium}=require('playwright');
 const assert=require('node:assert/strict');
@@ -34,7 +35,7 @@ signals.push({...signals[0],id:99,confidence:.8,strategy:null});
    await page.click('[data-target=settings]');
    await page.selectOption('#language',lang);
    await page.waitForFunction(l=>document.documentElement.lang===l,lang);
-   await page.click('[data-target=signals]');
+   await openArchive(page);
    for(let i=1;i<=16;i++){
     const row=page.locator(`#signal-history [data-signal-id="${i}"]`);
     assert.ok((await row.textContent()).includes(label));
@@ -43,13 +44,13 @@ signals.push({...signals[0],id:99,confidence:.8,strategy:null});
    assert.ok((await page.locator('#plan-confidence').textContent()).includes(label));
    assert.ok((await page.locator('#plan-confidence').textContent()).includes('STOP'));
    assert.ok(!(await page.locator('#plan-confidence').textContent()).includes('100%'));
-   await page.click('[data-target=signals]');
+   await openArchive(page);
    await page.locator('#signal-history [data-signal-id="99"]').click();
    assert.ok((await page.locator('#plan-confidence').textContent()).includes('80%'),'legacy score unchanged');
   }
   await page.click('[data-target=settings]');await page.selectOption('#language','ru');
   await page.waitForFunction(()=>document.documentElement.lang==='ru');
-  await page.click('[data-target=signals]');
+  await openArchive(page);
   for(const [width,height] of [[320,640],[390,844],[844,390],[1280,800]]){
    await page.setViewportSize({width,height});
    await page.waitForTimeout(100);
@@ -62,7 +63,7 @@ signals.push({...signals[0],id:99,confidence:.8,strategy:null});
   await page.locator('#signal-history [data-signal-id="1"]').click();
   signals[0].trade_status='cancelled_before_entry';
   await page.evaluate(()=>refreshLiveData());
-  await page.click('[data-target=signals]');
+  await openArchive(page);
   await page.locator('#signal-history [data-signal-id="1"]').click();
   const action=await page.locator('#plan-action').textContent();
   assert.ok(action.includes('Сигнал неактуален'));
@@ -72,7 +73,7 @@ signals.push({...signals[0],id:99,confidence:.8,strategy:null});
   // historical records, but show no personal trade status in the list.
   signals.splice(0,signals.length,...signals.slice(0,5).map(signal=>({...signal,trade_status:'cancelled_before_entry',tracking_status:'none'})));
   await page.evaluate(()=>refreshLiveData());
-  await page.click('[data-target=signals]');
+  await openArchive(page);
   assert.equal(await page.locator('#signal-history .signal-row').count(),5);
   assert.equal(await page.locator('#signal-history .trade-state').count(),0);
   assert.ok(!(await page.locator('#signal-history').textContent()).includes('Аннулирована до входа'));
@@ -90,7 +91,7 @@ signals.push({...signals[0],id:99,confidence:.8,strategy:null});
    await page.click('[data-target=settings]');
    await page.selectOption('#language',lang);
    await page.waitForFunction(l=>document.documentElement.lang===l,lang);
-   await page.click('[data-target=signals]');
+   await openArchive(page);
    assert.ok((await page.locator('#signal-history').textContent()).includes(fragment));
   }
   if(process.env.UI_SCREENSHOT_DIR){
@@ -98,7 +99,7 @@ signals.push({...signals[0],id:99,confidence:.8,strategy:null});
    await page.click('[data-target=settings]');
    await page.selectOption('#language','ru');
    await page.waitForFunction(()=>document.documentElement.lang==='ru');
-   await page.click('[data-target=signals]');
+   await openArchive(page);
    await page.screenshot({path:path.join(process.env.UI_SCREENSHOT_DIR,'strategy-empty-390.png')});
   }
   assert.deepEqual(errors,[]);

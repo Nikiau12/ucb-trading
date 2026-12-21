@@ -323,6 +323,51 @@ def test_active_historical_trade_survives_new_allowlist_and_group_change(databas
     assert client.get('/api/signals').json()==[]
 
 
+@pytest.mark.parametrize("terminal", ["expired", "stopped", "tp2_reached", "cancelled_before_entry"])
+@pytest.mark.parametrize("paid", [True, False])
+def test_finished_tracking_cannot_pin_old_market_or_block_new_opt_in(database, monkeypatch, terminal, paid):
+    old = seed_signal(database, 'XMR_USDT')
+    with psycopg.connect(database) as c:
+        if paid:
+            c.execute("UPDATE subscriptions SET paid_until=NOW()+INTERVAL '1 day' WHERE telegram_user_id=1")
+        tracking.set_tracking(c, 1, old, True)
+        tracking.set_tracking(c, 2, old, True)
+        c.execute("UPDATE signal_lifecycle SET status=%s WHERE signal_id=%s", (terminal, old))
+    client = api_for(monkeypatch, 1)
+    assert client.get('/api/signals').json() == []
+    record, = client.get(f'/api/signals?signal_id={old}').json()
+    assert (record['trade_status'], record['tracking_status']) == (terminal, 'completed')
+    assert client.patch(f'/api/signals/{old}/tracking', json={'active': True}).status_code == 409
+    new = seed_signal(database, 'XMR_USDT')
+    assert client.patch(f'/api/signals/{new}/tracking', json={'active': True}).status_code == 200
+    assert [s['id'] for s in client.get('/api/signals').json()] == [new]
+    with psycopg.connect(database) as c:
+        assert c.execute("""SELECT status,exited_at FROM user_trade_tracking
+            WHERE signal_id=%s ORDER BY telegram_user_id""", (old,)).fetchall() == [('completed', None), ('active', None)]
+
+
+def test_replaced_tracking_preserves_final_notice_and_skips_stale_account_checks(database, monkeypatch):
+    old = seed_signal(database)
+    monkeypatch.setattr(accounts, 'BingxAccountClient', FakeAccount)
+    with psycopg.connect(database) as c:
+        accounts.connect_account(c, 1, 'key-user1', 'secret-one')
+        tracking.set_tracking(c, 1, old, True)
+    assert state.update_signal_lifecycle(old, 89)['status'] == 'stopped'
+    assert state.tracked_account_users() == []
+    with psycopg.connect(database) as c:
+        assert tracking.reconcile_user(c, 1) == 0
+        assert c.execute('SELECT execution_checked_at FROM user_trade_tracking').fetchone() == (None,)
+    new = seed_signal(database)
+    with psycopg.connect(database) as c:
+        tracking.set_tracking(c, 1, new, True)
+    assert state.tracked_account_users() == [1]
+    assert [(p['id'], p['event_type']) for p in state.load_pending_signal_updates()] == [(old,'stop_reached')]
+    assert state.tracking_is_active(1, old)
+    with psycopg.connect(database) as c:
+        tracking.set_tracking(c, 1, old, False)
+    assert not state.load_pending_signal_updates()
+
+
 def test_removed_sources_are_hidden_and_account_fields_are_not_echoed(database,monkeypatch):
     sid=seed_signal(database,source='spike')
     client=api_for(monkeypatch,1)

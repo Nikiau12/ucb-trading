@@ -1,3 +1,4 @@
+const {localChart,openArchive}=require('./miniapp_browser.cjs');
 // Run against a local Mini App server with Playwright and Chrome available.
 // All API calls are mocked; no exchange, Telegram, database, or payment writes.
 const {chromium}=require('playwright');
@@ -36,6 +37,7 @@ async function zoomState(page){
   try{
     const context=await browser.newContext({viewport:{width:390,height:844},deviceScaleFactor:2,hasTouch:true,isMobile:true});
     const page=await context.newPage();
+    await localChart(page);
     const errors=[];
     const marketRequests=[];
     page.on('pageerror',error=>errors.push(error.message));
@@ -93,7 +95,7 @@ async function zoomState(page){
     await page.waitForTimeout(400);
     assert.equal((await zoomState(page)).key,'BTC_USDT:1d:latest','late responses must not replace the selected timeframe');
 
-    await page.click('[data-target=signals]');
+    await openArchive(page);
     await page.locator('#signal-history [data-signal-id="7"]').click();
     await page.waitForFunction(()=>overviewChart?.key?.startsWith('SOL_USDT:4h:'));
     assert.ok(marketRequests.some(value=>value.includes('SOL_USDT?timeframe=4h&at=')),'old trade must load historical candles');

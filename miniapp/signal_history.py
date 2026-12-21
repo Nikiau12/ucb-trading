@@ -1,5 +1,17 @@
 """Shared subscription-scoped signal history for the Mini App and the assistant."""
 
+# The user's opt-in survives long enough for the final Telegram notification.
+# Only a live signal may bypass group filters and the normal feed limit.
+TRACKING_SQL = """
+SELECT t.signal_id,
+       CASE WHEN t.status='active' AND l.status IN ('waiting_entry','active','tp1_reached')
+              THEN 'active'
+            WHEN t.status='active' THEN 'completed' ELSE t.status END,
+       t.execution_state
+FROM user_trade_tracking t LEFT JOIN signal_lifecycle l ON l.signal_id=t.signal_id
+WHERE t.telegram_user_id=%s
+"""
+
 PAID_SIGNALS_SQL = """
 WITH mine AS (
     SELECT s.*

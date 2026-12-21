@@ -1,3 +1,4 @@
+const {localChart,openArchive}=require('./miniapp_browser.cjs');
 // Run with Playwright installed and a local Mini App server. All API calls are
 // intercepted: no payment, profile, database, or exchange writes are performed.
 const {chromium}=require('playwright');
@@ -11,6 +12,7 @@ fs.mkdirSync(out,{recursive:true});
 (async()=>{
  const browser=await chromium.launch({headless:true,channel:'chrome'});
  const page=await browser.newPage({viewport:{width:390,height:844},deviceScaleFactor:2});
+ await localChart(page);
  const errors=[];page.on('pageerror',error=>errors.push(error.message));
  const profile={first_name:'Demo',language:'ru',deposit:400,risk_pct:1,leverage:10,margin:'cross',trial_left:3,trial_total:5,has_paid_access:false,payment_wallet:'DEMO-NOT-A-PAYMENT-ADDRESS-1234567890',payment_network:'TRC20',payment_amount_usdt:'29.99',subscription_price_usdt:'29.99',subscription_days:30,signal_markets:['BTC_USDT','ETH_USDT','SOL_USDT','DOT_USDT','SUI_USDT']};
  const states=['tp1_reached','active','waiting_entry'];
@@ -34,7 +36,9 @@ fs.mkdirSync(out,{recursive:true});
    await new Promise(resolve=>setTimeout(resolve,150));
    return route.fulfill({status:paymentCalls===1?400:200,json:paymentCalls===1?{access_open:false}:{access_open:true,paid_until:Math.floor(Date.now()/1000)+2592000}});
   }
-  if(url.pathname.startsWith('/api/market/')){marketRequests.push(url.pathname+url.search);return route.fulfill({json:[]});}
+  if(url.pathname.startsWith('/api/market/')){marketRequests.push(url.pathname+url.search);
+   const price=url.pathname.includes('HBAR')?.188:64000;
+   return route.fulfill({json:[{time:Math.floor(Date.now()/1000),open:price,high:price,low:price,close:price,volume:1}]});}
   throw Error('Unexpected API '+url.pathname);
  });
  await page.goto(origin);
@@ -52,7 +56,7 @@ fs.mkdirSync(out,{recursive:true});
  const noOverflow=async()=>assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
  await shot('overview-btc');
  await page.screenshot({path:path.join(out,'overview-btc-full.png'),fullPage:true});
- await page.click('[data-target=signals]');
+ await openArchive(page);
  await page.waitForFunction(()=>[...document.querySelectorAll('#signal-history img')].every(i=>i.complete&&i.naturalWidth>0));
  await shot('signals');
  const solCard=page.locator('#signal-history .signal-row').filter({hasText:'SOL / USDT'});
@@ -61,7 +65,7 @@ fs.mkdirSync(out,{recursive:true});
  assert.equal(await page.locator('#plan-symbol').textContent(),'SOL / USDT');
  assert.ok(marketRequests.some(value=>value.startsWith('/api/market/SOL_USDT?timeframe=4h')));
  await shot('selected-sol-trade');
- await page.click('[data-target=signals]');
+ await openArchive(page);
  await page.click('[data-filter=SHORT]');assert.equal(await page.locator('.signal-row:visible').count(),1);
  await page.click('[data-filter=LONG]');assert.equal(await page.locator('.signal-row:visible').count(),2);
  await page.click('[data-filter=ALL]');
@@ -87,7 +91,7 @@ fs.mkdirSync(out,{recursive:true});
  await page.keyboard.press('Escape');assert.equal(await page.locator('#payment-sheet').isVisible(),false);
  for(const width of [320,390,768,1280]){
   await page.setViewportSize({width,height:844});
-  for(const view of ['signals','settings']){await page.click('[data-target='+view+']');await noOverflow();}
+  for(const view of ['overview','settings']){await page.click('[data-target='+view+']');await noOverflow();}
   await page.evaluate(()=>openPayment());await noOverflow();
   const bounds=await page.locator('#payment-panel').boundingBox();assert.ok(bounds.x>=0&&bounds.x+bounds.width<=width+1);
   await page.click('#payment-close');

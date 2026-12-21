@@ -1131,7 +1131,7 @@ def load_pending_signal_updates(limit: int = 100) -> list[dict]:
                   AND CASE
                     WHEN d.event_type = 'cancelled_before_entry' AND l.cancellation_reason = %s
                     THEN a.signal_id IS NOT NULL AND t.status IS DISTINCT FROM 'exited'
-                    ELSE t.status = 'active'
+                    ELSE t.status IN ('active','completed')
                   END
                   AND (
                     (d.event_type = 'tp1_filled')
@@ -1385,10 +1385,11 @@ def set_trade_tracking(user_id, signal_id, active):
 
 
 def tracking_is_active(user_id, signal_id):
+    """Whether already queued updates may be delivered, including the final one."""
     if not _db_ready():
         return False
     with psycopg.connect(DATABASE_URL) as connection:
-        return bool(connection.execute("SELECT 1 FROM user_trade_tracking WHERE telegram_user_id=%s AND signal_id=%s AND status='active'", (user_id,signal_id)).fetchone())
+        return bool(connection.execute("SELECT 1 FROM user_trade_tracking WHERE telegram_user_id=%s AND signal_id=%s AND status IN ('active','completed')", (user_id,signal_id)).fetchone())
 
 
 def stop_invalidation_recipient(user_id: int, signal_id: int) -> bool:
@@ -1410,7 +1411,12 @@ def tracked_account_users():
     if not _db_ready():
         return []
     with psycopg.connect(DATABASE_URL) as connection:
-        return [int(r[0]) for r in connection.execute("SELECT DISTINCT t.telegram_user_id FROM user_trade_tracking t JOIN bingx_accounts a USING (telegram_user_id) WHERE t.status='active'").fetchall()]
+        return [int(r[0]) for r in connection.execute("""
+            SELECT DISTINCT t.telegram_user_id FROM user_trade_tracking t
+            JOIN bingx_accounts a USING (telegram_user_id)
+            JOIN signal_lifecycle l ON l.signal_id=t.signal_id
+            WHERE t.status='active' AND l.status IN ('waiting_entry','active','tp1_reached')
+        """).fetchall()]
 
 
 def reconcile_account(user_id):

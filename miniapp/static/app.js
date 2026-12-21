@@ -301,6 +301,14 @@ let overviewSymbol=HOME_CHART_SYMBOL,overviewTimeframe='4h',detailTimeframe='4h'
 let chartFollowsSelectedSignal=false;
 let overviewChart=null,detailChart=null;
 let chartRequest=0;
+let feedRequest=0,feedUnavailable=false;
+for(const [lang,[chartUnavailable,signalsUnavailable,profileUnavailable]] of Object.entries({
+  ru:['Не удалось загрузить график BingX. Обнови страницу.','Сигналы временно недоступны. Обнови страницу.','Не удалось обновить профиль.'],
+  en:['BingX chart unavailable. Refresh to try again.','Signals unavailable. Refresh to try again.','Could not refresh your account.'],
+  de:['BingX-Chart nicht verfügbar. Bitte aktualisieren.','Signale nicht verfügbar. Bitte aktualisieren.','Konto konnte nicht aktualisiert werden.'],
+  fr:['Graphique BingX indisponible. Actualise la page.','Signaux indisponibles. Actualise la page.','Impossible de mettre à jour le profil.'],
+  es:['Gráfico de BingX no disponible. Actualiza la página.','Señales no disponibles. Actualiza la página.','No se pudo actualizar el perfil.']
+}))Object.assign(translations[lang],{chartUnavailable,signalsUnavailable,profileUnavailable});
 const initData=tg?.initData||'';
 const headers={'Content-Type':'application/json','X-Telegram-Init-Data':initData};
 const $=selector=>document.querySelector(selector);
@@ -341,7 +349,7 @@ function applyLanguage(){
   paintPaymentState();
   const context=chartContext();
   syncChartIdentity(context.symbol);
-  if(overviewChart?.data){
+  if(overviewChart?.data&&overviewChart.key?.startsWith(context.symbol+':')){
     const matches=renderChart(overviewChart,overviewChart.data,context.signal,overviewChart.key);
     const regime=$('#chart-regime');
     if(regime&&!matches)regime.textContent=tr('chartPriceMismatch');
@@ -553,13 +561,14 @@ function signalCard(signal){
   const alert=!isSetup(signal);
   const group=AssetGroups.classify(signal.symbol,signal.asset_type);
   const direction=signal.source==='listing'?'':`<span class="side ${side.toLowerCase()}">${side}</span>`;
-  const personalStatus=signal.tracking_status==='active'?'active':signal.tracking_status==='exited'?'exited':'';
+  const personalStatus=signal.tracking_status==='active'&&isOpenSetup(signal)?'active':signal.tracking_status==='exited'?'exited':'';
   const badge=alert?`<small class="trade-state">${escapeHtml(alertLabel(signal))}</small>`
     :personalStatus?`<small class="trade-state ${personalStatus}">${escapeHtml(tr(personalStatus==='active'?'listEntered':'listExited'))}</small>`:'';
   return `<button type="button" class="signal-row" data-signal-id="${signalId}" data-side="${side}" data-group="${group}"><span class="instrument-identity"><span class="coin-dot" aria-hidden="true">${coinIconMarkup(signal.symbol,signal.asset_type)}</span><span class="instrument-copy"><strong>${symbol}</strong><small>${alert?`${escapeHtml(alertLabel(signal))} · `:''}#${signalId} · ${escapeHtml(signalDate(signal))}</small></span></span>${direction}<b>${alert?'':escapeHtml(rewardRisk(signal))}</b>${badge}<span class="signal-group-badge">${escapeHtml(AssetGroups.label(group,language))}${signal.strategy?.experimental?` · ${escapeHtml(groupStrategyLabel(signal))}`:''}</span></button>`;
 }
 
 function emptySignals(filterOnly){
+  if(feedUnavailable)return '<p role="status">'+escapeHtml(tr('signalsUnavailable'))+'</p>';
   const reason=filterOnly?tr('noMatchingSignals'):profile?.scanner_live?tr('noQualifiedSetup'):tr('scannerSilent');
   const action=filterOnly?'':`<button type="button" class="primary-button empty-action" data-empty-action="plan">${escapeHtml(tr('requestPlan'))}</button>`;
   return `<div class="empty-state"><p>${escapeHtml(reason)}</p><p>${escapeHtml(lastScanLine())}</p>${action}</div>`;
@@ -580,31 +589,26 @@ function activeMarketGroups(){
   }
   return grouped;
 }
-const ACTIVE_SETUP_MAX_AGE_MS=12*60*60*1000;
-
-function latestMajorSignal(symbol,{activeOnly=false}={}){
-  return signals.find(signal=>{
-    if(!isSetup(signal)||String(signal.symbol||'').toUpperCase()!==symbol)return false;
-    if(!activeOnly)return true;
-    if(!isOpenSetup(signal))return false;
-    const createdAt=new Date(signal.created_at).valueOf();
-    return Number.isFinite(createdAt)&&Date.now()-createdAt<=ACTIVE_SETUP_MAX_AGE_MS;
-  })||null;
+function latestMajorSignal(symbol){
+  // The lifecycle, not the original entry window, decides how long a trade is live.
+  const open=signals.filter(signal=>signal.symbol===symbol&&isOpenSetup(signal));
+  return open.find(signal=>signal.tracking_status==='active')||open[0]||null;
 }
 
 function preferredSignal(){
+  if(pinnedNoSetup)return null;
+  const tracked=signals.find(s=>s.tracking_status==='active'&&isOpenSetup(s));
+  if(tracked)return tracked;
   for(const symbol of activeMarketSymbols()){
-    const signal=latestMajorSignal(symbol,{activeOnly:true});
+    const signal=latestMajorSignal(symbol);
     if(signal)return signal;
   }
   return null;
 }
 
 function chartContext(){
-  if(chartFollowsSelectedSignal&&selectedSignal){
-    return{symbol:String(selectedSignal.symbol).toUpperCase(),signal:isOpenSetup(selectedSignal)?selectedSignal:null};
-  }
-  return{symbol:HOME_CHART_SYMBOL,signal:latestMajorSignal(HOME_CHART_SYMBOL,{activeOnly:true})};
+  const signal=homeSignal();
+  return {symbol:signal?.symbol||pinnedNoSetup||HOME_CHART_SYMBOL,signal:signal&&isOpenSetup(signal)?signal:null};
 }
 
 function historicalChartTime(timeframe){
@@ -628,8 +632,9 @@ function syncChartIdentity(symbol){
 function renderMajorMarkets(){
   const list=$('#major-market-list');
   if(!list)return;
+  if(feedUnavailable){list.replaceChildren();return;}
   list.innerHTML=activeMarketSymbols().map(symbol=>{
-    const signal=latestMajorSignal(symbol,{activeOnly:true});
+    const signal=latestMajorSignal(symbol);
     const content=signal
       ? `<span class="side ${String(signal.side).toLowerCase()}">${escapeHtml(String(signal.side).toUpperCase())}</span><b>${escapeHtml(rewardRisk(signal))}</b><small>${escapeHtml(signalAge(signal))}</small>`
       : `<span class="major-waiting">${escapeHtml(tr('waitingSetup'))}</span>`;
@@ -760,7 +765,7 @@ async function api(path,options={}){
 }
 
 const ALERT_SOURCES=new Set(['listing']);
-const TERMINAL_TRADE_STATUSES=new Set(['stopped','tp2_reached','expired','cancelled_before_entry']);
+const OPEN_TRADE_STATUSES=new Set(['waiting_entry','active','tp1_reached']);
 const alertLabels={en:['Listing','Market observation','Setups'],ru:['Листинг','Наблюдение за рынком','Сетапы'],de:['Listing','Marktbeobachtung','Setups'],fr:['Listing','Observation du marché','Setups'],es:['Listado','Observación del mercado','Setups']};
 for(const [lang,copy] of Object.entries(alertLabels))Object.assign(translations[lang],{alertListing:copy[0],alertCaution:copy[1],filterTrades:copy[2]});
 function alertLabel(signal){return tr({listing:'alertListing'}[String(signal?.source||'').toLowerCase()]||'tradeSetup');}
@@ -768,10 +773,10 @@ function isSetup(signal){
   return !ALERT_SOURCES.has(String(signal?.source||'').toLowerCase());
 }
 function isOpenSetup(signal){
-  return isSetup(signal)&&!TERMINAL_TRADE_STATUSES.has(String(signal?.trade_status||'untracked'));
+  return isSetup(signal)&&OPEN_TRADE_STATUSES.has(signal?.trade_status);
 }
 function homeSignal(){
-  if(selectedSignal)return selectedSignal;
+  if(chartFollowsSelectedSignal&&selectedSignal)return selectedSignal;
   if(pinnedNoSetup)return null;
   return preferredSignal();
 }
@@ -827,7 +832,10 @@ function renderHome(){
     empty.hidden=Boolean(signal);
     const note=empty.querySelector('p');
     const action=empty.querySelector('[data-empty-action]');
-    if(!signal&&pinnedNoSetup){
+    if(feedUnavailable){
+      if(note)note.textContent=tr('signalsUnavailable');
+      if(action)action.hidden=true;
+    }else if(!signal&&pinnedNoSetup){
       if(note)note.textContent=tr('noSetupFor').split('{symbol}').join(displaySymbol(pinnedNoSetup));
       if(action)action.hidden=true;
     }else if(!signal){
@@ -836,6 +844,13 @@ function renderHome(){
     }
   }
   if(body)body.hidden=!signal||!isSetup(signal);
+  if(body){
+    const archived=signal&&isSetup(signal)&&!isOpenSetup(signal);
+    body.classList.toggle('archived',Boolean(archived));
+    body.querySelector('.home-kicker').textContent=[
+      tr(archived?'signalHistory':'tradeSetup'),signalStatus(signal).label
+    ].filter(Boolean).join(' · ');
+  }
   const alertBody=$('#alert-body');
   if(alertBody)alertBody.hidden=!signal||isSetup(signal);
   renderTracking(signal);
@@ -928,21 +943,31 @@ async function loadHomeChart(){
   const timeframe=overviewTimeframe;
   const historicalAt=historicalChartTime(timeframe);
   const request=++chartRequest;
+  const warning=$('#chart-error');
+  warning.hidden=true;
   frame?.classList.add('loading');
   overviewSymbol=context.symbol;
   syncChartIdentity(overviewSymbol);
+  $('#chart-timeframe').textContent=timeframe.toUpperCase();
+  $('#chart-price').textContent='—';
+  $('#chart-regime').textContent='—';
   try{
     const data=await api(`/api/market/${context.symbol}?timeframe=${timeframe}${historicalAt?`&at=${historicalAt}`:''}`);
     if(request!==chartRequest)return;
+    if(!Array.isArray(data)||!data.length)throw new Error('empty chart');
     if(!overviewChart)overviewChart=chartBundle($('#chart'));
     const matches=renderChart(overviewChart,data,signal,`${context.symbol}:${timeframe}:${historicalAt||'latest'}`);
+    frame.classList.remove('unavailable');
     const last=data.at(-1);
     const price=$('#chart-price');
     if(price){price.textContent=`${fmt(last?.close)} USDT${historicalAt?` · ${tr('chartHistorical')}`:''}`;price.classList.remove('negative');}
     const regime=$('#chart-regime');
     if(regime){regime.textContent=signal?(matches?regimeLine(signal):tr('chartPriceMismatch')):`BingX · ${displaySymbol(overviewSymbol).replaceAll(' ','')}`;regime.classList.toggle('warning',!matches);}
-    const frameLabel=$('#chart-timeframe');
-    if(frameLabel)frameLabel.textContent=timeframe.toUpperCase();
+  }catch{
+    if(request!==chartRequest)return;
+    frame.classList.add('unavailable');
+    warning.textContent=tr('chartUnavailable');
+    warning.hidden=false;
   }finally{
     if(request===chartRequest)frame?.classList.remove('loading');
   }
@@ -957,12 +982,12 @@ async function openSignalDetail(signalId){
   selectTimeframe(selectedSignal.timeframe||'4h');
   renderHome();
   showView('overview');
-  try{await loadHomeChart()}catch(error){showToast(error.message||'Market data unavailable')}
+  await loadHomeChart();
 }
 function showView(name,navTarget=name){
   document.querySelectorAll('.view').forEach(view=>view.classList.toggle('active',view.dataset.view===name));
   document.querySelectorAll('.bottom-nav button').forEach(button=>button.classList.toggle('active',button.dataset.target===navTarget));
-  window.scrollTo({top:0,behavior:'smooth'});
+  window.scrollTo({top:0,behavior:'instant'});
   if(name==='overview')requestAnimationFrame(()=>resizeChart(overviewChart));
   if(name==='settings')refreshDemoAccountIfVisible();
   if(name==='assistant'||name==='diary')window.ucbAdvisor.open(name);
@@ -989,63 +1014,78 @@ function signalIdFromLocation(){
   }
   return 0;
 }
+function displayableSignals(signals){
+  return signals.filter(signal=>isUsdtPair(signal.symbol)&&!['spike','smc','scalp'].includes(signal.source));
+}
+function replaceSignals(rows){
+  const previous=chartFollowsSelectedSignal?selectedSignal:null;
+  feedUnavailable=!Array.isArray(rows);
+  signals=feedUnavailable?[]:displayableSignals(rows);
+  let next=null;
+  if(previous){
+    const same=signals.find(s=>s.id===previous.id);
+    if(same&&(!isSetup(same)||isOpenSetup(same)))next=same;
+    else if(isSetup(previous)){
+      next=latestMajorSignal(previous.symbol);
+      if(!next&&!isOpenSetup(previous))next=same;
+    }
+    if(next&&next.id!==previous.id)selectTimeframe(next.timeframe||'4h');
+  }
+  chartFollowsSelectedSignal=Boolean(next);
+  selectedSignal=next||preferredSignal();
+}
+
 async function load(){
-  try{
-    const requested=pinnedNoSetup?0:signalIdFromLocation();
-    const signalsUrl=requested?`/api/signals?signal_id=${encodeURIComponent(requested)}`:'/api/signals';
-    [profile,signals]=await Promise.all([api('/api/me'),api(signalsUrl)]);
-    signals=signals.filter(signal=>isUsdtPair(signal.symbol)&&!['spike','smc','scalp'].includes(signal.source));
-    language=profile.language||'en';
-    selectedSignal=requested?signals.find(signal=>Number(signal.id)===requested)||null:null;
-    chartFollowsSelectedSignal=Boolean(requested&&selectedSignal);
-    if(!selectedSignal&&!pinnedNoSetup)selectedSignal=preferredSignal();
-    selectTimeframe(selectedSignal?.timeframe||'4h');
-    applyLanguage();
-    if(new URLSearchParams(window.location.search).get('view')==='settings'||new URLSearchParams(window.location.search).get('view')==='account')showView('settings');
-    const firstView=new URLSearchParams(window.location.search).get('view');
-    if(firstView==='assistant'||firstView==='diary')showView(firstView);
-    if($('#overview-view').classList.contains('active'))await loadHomeChart();
-  }catch(error){showToast(error.message||'Connection error')}
+  const requested=pinnedNoSetup?0:signalIdFromLocation();
+  const signalsUrl=requested?`/api/signals?signal_id=${encodeURIComponent(requested)}`:'/api/signals';
+  const request=++feedRequest;
+  const [account,feed]=await Promise.allSettled([api('/api/me'),api(signalsUrl)]);
+  if(request!==feedRequest)return;
+  if(account.status==='fulfilled')profile=account.value;
+  language=profile?.language||tg?.initDataUnsafe?.user?.language_code?.split('-')[0]||'en';
+  if(!translations[language])language='en';
+  if(!profile){
+    replaceSignals(null);
+    $('#chart-frame').classList.remove('loading');
+    renderHome();
+    showToast(tr('profileUnavailable'));
+    return;
+  }
+  replaceSignals(feed.value);
+  if(requested){
+    const linked=signals.find(signal=>Number(signal.id)===requested);
+    if(linked){selectedSignal=linked;chartFollowsSelectedSignal=true;}
+  }
+  if(!pinnedNoSetup)selectTimeframe(selectedSignal?.timeframe||'4h');
+  applyLanguage();
+  const firstView=new URLSearchParams(window.location.search).get('view');
+  if(firstView==='settings'||firstView==='account')showView('settings');
+  if(firstView==='assistant'||firstView==='diary')showView(firstView);
+  if($('#overview-view').classList.contains('active'))await loadHomeChart();
 }
 async function refreshLiveData(){
-  if(document.hidden)return;
-  try{
-    [profile,signals]=await Promise.all([api('/api/me'),api('/api/signals')]);
-    signals=signals.filter(signal=>isUsdtPair(signal.symbol)&&!['spike','smc','scalp'].includes(signal.source));
-    if(selectedSignal){
-      const previous=selectedSignal;
-      const refreshed=signals.find(signal=>String(signal.id)===String(previous.id))||null;
-      if(refreshed)selectedSignal=refreshed;
-      else if(chartFollowsSelectedSignal){
-        const previousSymbol=String(previous.symbol||'').toUpperCase();
-        selectedSignal=signals.find(signal=>String(signal.symbol||'').toUpperCase()===previousSymbol&&isOpenSetup(signal))||previous;
-      }else selectedSignal=null;
-    }
-    if(chartFollowsSelectedSignal&&selectedSignal&&isSetup(selectedSignal)&&!isOpenSetup(selectedSignal)){
-      const stoppedSymbol=String(selectedSignal.symbol||'').toUpperCase();
-      const replacement=signals.find(signal=>String(signal.symbol||'').toUpperCase()===stoppedSymbol&&isOpenSetup(signal));
-      if(replacement){selectedSignal=replacement;selectTimeframe(replacement.timeframe||'4h');}
-    }
-    if(!selectedSignal&&!pinnedNoSetup)selectedSignal=preferredSignal();
-    renderProfile();
-    renderSignals();
-    renderMajorMarkets();
-    renderHome();
-    if($('#overview-view').classList.contains('active'))await loadHomeChart();
-  }catch(error){
-    if(profile?.bingx_account?.connected){
-      profile.bingx_account.unavailable=true;
-      for(const signal of signals){signal.sizing=null;signal.sizing_error='bingx_balance_unavailable';}
-      if(selectedSignal){selectedSignal.sizing=null;selectedSignal.sizing_error='bingx_balance_unavailable';}
-      renderProfile();renderHome();
-    }
+  if(document.hidden||!profile)return;
+  const request=++feedRequest;
+  const [account,feed]=await Promise.allSettled([api('/api/me'),api('/api/signals')]);
+  if(request!==feedRequest)return;
+  if(account.status==='fulfilled')profile=account.value;
+  replaceSignals(feed.value);
+  if(account.status!=='fulfilled'){
+    if(profile.bingx_account?.connected)profile.bingx_account.unavailable=true;
+    invalidatePersonalSizing(profile.bingx_account?.connected?'bingx_balance_unavailable':'sizing_refresh_pending');
+    showToast(tr('profileUnavailable'));
   }
+  renderProfile();
+  renderSignals();
+  renderMajorMarkets();
+  renderHome();
+  if($('#overview-view').classList.contains('active'))await loadHomeChart();
 }
 document.querySelectorAll('.bottom-nav button').forEach(button=>button.addEventListener('click',async()=>{
   showView(button.dataset.target);
   if(button.dataset.target==='overview'){
     if(chartFollowsSelectedSignal){chartFollowsSelectedSignal=false;selectedSignal=preferredSignal();selectTimeframe('4h');renderHome()}
-    try{await loadHomeChart()}catch(error){showToast(error.message||'Market data unavailable')}
+    await loadHomeChart();
   }
 }));
 document.querySelectorAll('[data-go]').forEach(button=>button.addEventListener('click',()=>showView(button.dataset.go)));
@@ -1079,8 +1119,6 @@ document.querySelectorAll('#detail-timeframe button').forEach(button=>button.add
     if(card)openSignalDetail(card.dataset.signalId);
   });
 });
-const signalBack=$('#signal-back');
-if(signalBack)signalBack.addEventListener('click',()=>showView('signals'));
 $('#language').addEventListener('change',async event=>{const previous=language;const next=event.target.value;language=next;applyLanguage();try{await api('/api/settings',{method:'PATCH',body:JSON.stringify({language:next})});if(profile)profile.language=next;}catch(error){language=previous;applyLanguage();showToast(tr('saveFailed'))}});
 $('#settings-form').addEventListener('input',()=>{settingsDirty=true;renderSettingsStatus();renderRiskBudget();});
 $('#account-discard').addEventListener('click',()=>{settingsDirty=false;$('#form-status').textContent='';renderProfile();});
@@ -1093,10 +1131,7 @@ $('#settings-form').addEventListener('submit',async event=>{
     Object.assign(profile,payload);settingsDirty=false;invalidatePersonalSizing();
     renderProfile();renderHome();status.classList.remove('error');status.textContent=tr('saved');showToast(tr('saved'));
     try{
-      const selectedId=selectedSignal?.id;
-      signals=(await api('/api/signals')).filter(signal=>isUsdtPair(signal.symbol));
-      selectedSignal=pinnedNoSetup&&!selectedId?null:(selectedId?signals.find(signal=>Number(signal.id)===Number(selectedId))||(pinnedNoSetup?null:preferredSignal()):preferredSignal());
-      renderSignals();renderMajorMarkets();renderHome();
+      await reloadPersonalSignals();
     }catch(error){status.textContent=tr('settingsSavedFeedPending');}
   }catch(error){status.classList.add('error');status.textContent=tr('saveFailed');showToast(tr('saveFailed'));}
   finally{settingsBusy=false;renderSettingsStatus(false);}
@@ -1243,7 +1278,7 @@ $('#refresh').addEventListener('click',async()=>{
   const view=$('.view.active')?.dataset.view;
   if(view==='assistant'&&($('#advisor .ua-form')||$('#advisor textarea')?.value))return;
   if(view==='assistant'||view==='diary')return window.ucbAdvisor.open(view);
-  await load();
+  if(profile)await refreshLiveData();else await load();
 });
 window.addEventListener('resize',()=>resizeChart(overviewChart));
 tg?.setHeaderColor?.('#0b1019');
@@ -1296,9 +1331,8 @@ async function saveGroups(next){
   try{
     await api('/api/settings',{method:'PATCH',body:JSON.stringify({signal_groups:next})});
     activeGroups=next;profile.signal_groups=next;
-    signals=await api('/api/signals');
-    selectedSignal=signals.find(s=>s.id===selectedSignal?.id)||preferredSignal();
-    showToast(tr('saved'));
+    try{await reloadPersonalSignals();showToast(tr('saved'));}
+    catch{showToast(tr('settingsSavedFeedPending'));}
   }catch(error){showToast(tr('saveFailed'));}
   finally{groupBusy=false;renderSignals();renderHome();renderMajorMarkets();renderAccount();}
 }
@@ -1355,16 +1389,21 @@ function renderAccount(){
   $('#account-group-summary').textContent=groups==null?tr('allGroups'):groups.length?tr('selectedGroupCount').replace('{count}',groups.length):tr('noGroupsSelected');
   renderSettingsStatus();renderRiskBudget();
 }
-$('#account-groups').addEventListener('click',()=>{showView('signals');const details=$('.signal-group-field');details.open=true;details.querySelector('summary').focus({preventScroll:true});});
 function invalidatePersonalSizing(reason='sizing_refresh_pending'){
   for(const signal of signals){signal.sizing=null;signal.sizing_error=reason;}
   if(selectedSignal){selectedSignal.sizing=null;selectedSignal.sizing_error=reason;}
 }
 async function reloadPersonalSignals(){
-  const selectedId=selectedSignal?.id;
-  signals=(await api('/api/signals')).filter(signal=>isUsdtPair(signal.symbol)&&!['spike','smc','scalp'].includes(signal.source));
-  selectedSignal=signals.find(signal=>signal.id===selectedId)||preferredSignal();
-  renderHome();renderSignals();renderMajorMarkets();
+  const request=++feedRequest;
+  try{
+    const rows=await api('/api/signals');
+    if(request===feedRequest)replaceSignals(rows);
+  }catch(error){
+    if(request===feedRequest)replaceSignals(null);
+    throw error;
+  }finally{
+    if(request===feedRequest){renderHome();renderSignals();renderMajorMarkets();}
+  }
 }
 $('#account-refresh').addEventListener('click',async()=>{
   if(balanceBusy||accountBusy)return;
@@ -1454,12 +1493,12 @@ $('#demo-account-form').addEventListener('submit',event=>{
 
 function renderTracking(signal){
   const panel=$('#tracking-panel');
-  panel.hidden=!signal||!isSetup(signal);if(panel.hidden)return;
+  panel.hidden=!signal||!isOpenSetup(signal);if(panel.hidden)return;
   const button=$('#tracking-button');
   const active=signal.tracking_status==='active';
   const exited=signal.tracking_status==='exited';
   button.textContent=tr(active?'exitTrade':'enterTrade');
-  button.disabled=trackingBusy||exited||(!active&&!['waiting_entry','active','tp1_reached'].includes(signal.trade_status));
+  button.disabled=trackingBusy||exited;
   $('#tracking-status').textContent=active?`${tr('trackingOn')} ${tr(signal.execution_state==='tp1_filled'?'orderFilled':signal.execution_state==='order_linked'?'orderLinked':'orderUnverified')}`:(exited?tr('trackingOff'):'');
 }
 
@@ -1471,12 +1510,13 @@ $('#tracking-button').addEventListener('click',async()=>{
     const result=await api(`/api/signals/${Number(signal.id)}/tracking`,{method:'PATCH',body:JSON.stringify({active})});
     Object.assign(signal,result);showToast(tr(active?'trackingOn':'trackingOff'));
   }catch(error){showToast(tr('trackingFailed'));}
-  finally{trackingBusy=false;renderTracking(signal);renderSignals();}
+  finally{trackingBusy=false;renderTracking(homeSignal());renderSignals();}
 });
 
 document.getElementById('ua-settings').onclick=()=>{window.ucbAdvisor.configure();showView('assistant')};
 document.getElementById('ua-signal').onclick=()=>{
-  if(!selectedSignal?.id)return;
-  window.ucbAdvisor.prefill('Разбери сигнал #'+selectedSignal.id);
+  const id=homeSignal()?.id;
+  if(!id)return;
+  window.ucbAdvisor.prefill('Разбери сигнал #'+id);
   showView('assistant');
 };
