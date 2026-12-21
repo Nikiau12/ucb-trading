@@ -248,6 +248,124 @@ def test_authenticated_routes_private_context_and_purge(connect, monkeypatch):
         assert client.get(api, headers=other).json()["settings"]
 
 
+@pytest.mark.parametrize("data", [None, [], {"income": []}])
+def test_successful_empty_income_window(data):
+    response = SimpleNamespace(status_code=200, json=lambda: {"code": 0, "data": data})
+    reader = broker.Reader("test", "test", request_get=lambda *a, **kw: response)
+    assert list(broker.windowed(reader, broker.CASH, 1, 2)) == []
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        {"code": 1001, "data": None},
+        {"code": 0},
+        {"code": 0, "data": {}},
+        {"code": 0, "data": ""},
+        {"code": 0, "data": [None]},
+    ],
+)
+def test_failed_or_invalid_income_is_not_empty(response):
+    http = SimpleNamespace(status_code=200, json=lambda: response)
+    reader = broker.Reader("test", "test", request_get=lambda *a, **kw: http)
+    with pytest.raises(broker.AccountUnavailable):
+        list(broker.windowed(reader, broker.CASH, 1, 2))
+    with pytest.raises(broker.AccountUnavailable):
+        broker.rows(None, "positions")
+
+
+def test_empty_history_recovers_and_answers_without_inventing_trades(
+    connect, monkeypatch
+):
+    cash = {}
+    windows = []
+
+    def read(self, path, **params):
+        if path == broker.BAL:
+            return [dict(asset="USDT", balance="500", equity="500")]
+        if path == broker.POS:
+            return []
+        assert path == broker.CASH
+        windows.append(params["startTime"])
+        return cash
+
+    monkeypatch.setattr(broker.Reader, "get", read)
+    monkeypatch.setenv("OPENAI_API_KEY", "offline-test")
+    monkeypatch.setattr(
+        dialogue, "explain", lambda *a: pytest.fail("no facts to explain")
+    )
+    p = store.Preferences(account=True, external=True)
+    with connect() as db:
+        fixture_view(db)
+        store.save(db, 101, p)
+        pending = views.dashboard(db, 101, p)
+        assert "ещё не синхронизирована" in dialogue.journal_text(pending, p)
+
+    broker.update_account(connect, 101)
+    with connect() as db:
+        failed = views.dashboard(db, 101, p)
+        assert failed["history_error"] and failed["journal"] is None
+        assert "Не удалось" in dialogue.journal_text(failed, p)
+
+    cash = None
+    windows.clear()
+    broker.update_account(connect, 101)
+    assert len(set(windows)) == 5
+    with connect() as db:
+        for days in (1, 7, 30, 90):
+            view = views.dashboard(db, 101, p, days)
+            assert view["status"] == "ready" and not view["history_error"]
+            assert view["portfolio"]["positions"] == []
+            report = view["journal"]
+            assert report["partial"] is (days == 90)
+            assert report["stats"]["count"] == 0 and not report["trades"]
+            assert report["stats"]["win_rate"] is None
+            assert not report["observations"] and not report["groups"]
+            if days == 90:
+                assert "неполные" in dialogue.journal_text(view, p)
+        assert not broker.activity(db, 101, "trade", 0)
+    for question in ("Разбери мои сделки за неделю", "Без повторных входов 12 ч"):
+        with connect() as db:
+            store.enqueue(db, 101, question, str(uuid4()), "web")
+            job = store.claim(db)
+        dialogue.respond(connect, job)
+        with connect() as db:
+            reply = store.recent(db, 101, 1)[0]
+            assert "За выбранный период нет закрытых позиций" in reply["answer"]
+            assert "синхронизирована" not in reply["answer"]
+            assert not db.execute(
+                "SELECT 1 FROM advisor_meter WHERE kind='llm'"
+            ).fetchone()
+
+    # A funding charge can exist before any position has closed.
+    with connect() as db:
+        db.execute("UPDATE advisor_accounts SET history_at=now()-interval '5 minutes'")
+    cash = [
+        dict(
+            asset="USDT",
+            symbol="",
+            tranId="x",
+            time=int(time.time() * 1000) - 5000,
+            incomeType="FUNDING_FEE",
+            income="-0.25",
+        )
+    ]
+    broker.update_account(connect, 101)
+    with connect() as db:
+        d = views.dashboard(db, 101, p)
+        assert d["journal"]["wallet"]["net"] == -0.25
+        assert "фандинг -0.25" in dialogue.journal_text(d, p)
+        assert "доля прибыльных" not in dialogue.journal_text(d, p)
+        db.execute("UPDATE advisor_accounts SET history_at=now()-interval '5 minutes'")
+    cash = {}
+    broker.update_account(connect, 101)
+    with connect() as db:
+        stale = views.dashboard(db, 101, p)
+        assert stale["history_error"] and stale["journal"]["partial"]
+        assert stale["journal"]["wallet"]["net"] == -0.25
+        assert "В загруженной части" in dialogue.journal_text(stale, p)
+
+
 def test_account_import_replay_and_stale(connect, monkeypatch, position, order):
     now = int(time.time())
     calls = []
@@ -261,6 +379,8 @@ def test_account_import_replay_and_stale(connect, monkeypatch, position, order):
         if path == broker.ORD:
             return dict(orders=[order])
         if path == broker.CASH:
+            if params["endTime"] < 1000 * (now - 100):
+                return None
             return [
                 dict(
                     asset="USDT",
