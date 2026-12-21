@@ -36,6 +36,53 @@ window.ucbAdvisor=(()=>{
     action(head,label,fn);
   }
   function configure(){editing=true}
+  function memoryList(form,data){
+    const panel=details(form,'Что запомнил UCB AI');
+    const content=el(panel,'div');
+    sub(panel,'Очистка памяти не удаляет чат, цель и заметку из настроек. После сброса учитываются только новые закрытия.');
+    const status=el(panel,'p','ua-sub');
+    status.setAttribute('role','status');
+    function remove(parent,label,path,done){
+      const actions=el(parent,'div','ua-actions');
+      function reset(){
+        actions.replaceChildren();
+        action(actions,label,()=>{
+          actions.replaceChildren();
+          const confirm=action(actions,'Подтвердить удаление',async()=>{
+            confirm.disabled=cancel.disabled=true;
+            try{
+              await request(path,{method:'DELETE'});
+              done();render();status.textContent='Удалено из памяти.';
+            }catch{status.textContent='Не удалось удалить. Попробуй ещё раз.';reset()}
+          },'ua-danger');
+          const cancel=action(actions,'Отмена',reset);
+        });
+      }
+      reset();
+    }
+    function render(){
+      content.replaceChildren();
+      if(data.items.length)sub(content,'С твоих слов');
+      for(const item of data.items){
+        const entry=el(content,'div');
+        el(entry,'b','',item.label);
+        el(entry,'p','',item.body);
+        remove(entry,'Забыть запись','/memory/'+item.id,()=>{
+          data.items=data.items.filter(x=>x.id!==item.id);
+        });
+      }
+      if(data.patterns.length)sub(content,'Наблюдения BingX за доступную историю до года');
+      for(const x of data.patterns){
+        el(content,'p','',x.title);
+        sub(content,x.n+' из '+x.total+' закрытий · с убытком '+x.losses+' · последний случай '+x.last);
+      }
+      if(!data.items.length&&!data.patterns.length)sub(content,'Сохранённых записей и повторяющихся наблюдений пока нет.');
+      remove(content,'Очистить долгосрочную память','/memory',()=>{
+        data.items=[];data.patterns=[];
+      });
+    }
+    render();
+  }
   const coins={BTC:'Bitcoin',ETH:'Ethereum',SOL:'Solana'};
   // Keep the existing settings format so Telegram and the Mini App share one watchlist.
   function watchlist(value=''){
@@ -130,9 +177,19 @@ window.ucbAdvisor=(()=>{
     const memory=field(form,'memory','Продолжать беседу в Telegram и Mini App','check');
     sub(form,'История в UCB хранится до 30 дней. При выключенной памяти ответы доступны до 10 минут без продолжения контекста.');
     const note=field(form,'note','Что запомнить обо мне','area');
-    note.disabled=!memory.checked;memory.onchange=()=>{note.disabled=!memory.checked};
+    const longMemory=field(form,'long_memory','Долгосрочная память','check');
+    sub(form,'Напиши «Запомни, я часто вхожу повторно после убытка». До 20 записей о целях, привычках и ошибках сохраняются до удаления. Бот также запоминает прямые утверждения о них.');
+    sub(form,'При анализе BingX храним дневные счётчики до года. Показываем повторы минимум в три разных дня. Очистка чата оставляет память, отключение удаляет её.');
+    const warning=el(form,'p','ua-danger','После сохранения долгосрочные записи и наблюдения будут удалены.');
+    function memoryState(){
+      note.disabled=longMemory.disabled=!memory.checked;
+      if(!memory.checked)longMemory.checked=false;
+      warning.hidden=!p.long_memory||longMemory.checked;
+    }
+    memory.onchange=longMemory.onchange=memoryState;memoryState();
+    if(d.long_term)memoryList(form,d.long_term);
     el(form,'h2','ua-section','Текст и голос');
-    const provider=field(form,'external','Разрешаю передавать в UCB AI мои вопросы, связанные с ними сводки, заметку и контекст беседы','check');
+    const provider=field(form,'external','Разрешаю передавать в UCB AI мои вопросы, связанные с ними сводки, заметку, контекст беседы и подходящие записи памяти','check');
     const voice=field(form,'voice','Разрешаю передавать в UCB AI мои голосовые сообщения для расшифровки','check');
     if(!d.capabilities.openai){
       sub(form,'Внешний сервис не подключён. Доступны локальные расчёты и сводки UCB.');
@@ -350,7 +407,11 @@ window.ucbAdvisor=(()=>{
 
     const top=el(root,'div','ua-chat-head');
     el(top,'h1','','UCB AI');
-    action(top,'Настройки',()=>settings(root,d));
+    action(top,'Настройки',()=>{
+      if(!d.settings.long_memory)return settings(root,d);
+      configure();
+      open('assistant');
+    });
     const pane=el(root,'div','ua-pane');
     const dialog=el(pane,'div','ua-history');
     dialog.setAttribute('role','log');

@@ -9,12 +9,15 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from . import memory
+
 
 class Preferences(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     external: bool = False
     account: bool = False
     memory: bool = True
+    long_memory: bool = False
     voice: bool = False
     style: Literal["short", "detail"] = "short"
     experience: str = Field("", max_length=60)
@@ -111,8 +114,11 @@ def save(db, uid, p, language="ru"):
         raise ValueError("connect")
     if not p.external:
         p.voice = False
+    if old and "long_memory" not in p.model_fields_set:
+        p.long_memory = old.long_memory
     if not p.memory:
         p.note = ""
+        p.long_memory = False
     db.execute(
         """INSERT INTO advisor_profiles(uid,prefs) VALUES(%s,%s) ON CONFLICT(uid) DO UPDATE
         SET prefs=EXCLUDED.prefs,epoch=nextval('advisor_epoch'),updated_at=now()""",
@@ -127,6 +133,10 @@ def save(db, uid, p, language="ru"):
         db.execute("DELETE FROM advisor_accounts WHERE uid=%s", (uid,))
         if old and old.account:
             db.execute("DELETE FROM advisor_events WHERE uid=%s", (uid,))
+    if memory.enabled(old) and not memory.enabled(p):
+        memory.erase(db, uid)
+    elif memory.enabled(p) and p.account and not (memory.enabled(old) and old.account):
+        memory.learn_safely(db, uid)
     if old and (
         not p.memory
         or (old.account and not p.account)
@@ -187,6 +197,8 @@ def enqueue(db, uid, text, request_id, origin):
     p, _ = profile(db, uid, True)
     if not p:
         raise ValueError("consent")
+    if memory.enabled(p) and memory.intent(text) == "remember" and memory.unsafe(text):
+        raise ValueError("invalid")
     old = db.execute(
         "SELECT id FROM advisor_turns WHERE uid=%s AND request_id=%s", (uid, request_id)
     ).fetchone()
@@ -217,11 +229,13 @@ def claim(db):
         RETURNING a.id,a.uid,a.question,a.origin,a.claimed_at""").fetchone()
 
 
-def recent(db, uid, limit=10):
+def recent(db, uid, limit=10, *, context=False):
     rows = db.execute(
         """SELECT id,question,answer,model,created_at,kind FROM advisor_turns
-        WHERE uid=%s AND created_at>now()-interval '30 days' ORDER BY id DESC LIMIT %s""",
-        (uid, limit),
+        WHERE uid=%s AND created_at>now()-interval '30 days'
+        AND (NOT %s OR id>(SELECT context_after FROM advisor_profiles WHERE uid=%s))
+        ORDER BY id DESC LIMIT %s""",
+        (uid, context, uid, limit),
     ).fetchall()
     return [
         dict(
@@ -237,6 +251,9 @@ def recent(db, uid, limit=10):
 
 
 def purge(db):
+    db.execute(
+        "DELETE FROM advisor_memory_days WHERE day < floor(extract(epoch FROM now())/86400)-364"
+    )
     db.execute("""DELETE FROM advisor_turns t USING advisor_profiles p WHERE t.uid=p.uid AND
        (t.created_at<now()-interval '30 days' OR
         (p.prefs->>'memory'='false' AND t.finished_at<now()-interval '10 minutes'))""")

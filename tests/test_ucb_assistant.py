@@ -23,6 +23,7 @@ from miniapp.advisor import (
     feeds,
     journal,
     market,
+    memory,
     personal,
     risk,
     store,
@@ -832,6 +833,12 @@ def test_journal_goal_priority_keeps_calculations_and_side_boundaries():
         assert "Результат закрытых позиций 3 USDT" in answer
     only_short = dialogue.evidence("journal", d, swing, "BTC", "Мои сделки SHORT")
     assert "закрытий нет" in only_short and "Прибыльные" not in only_short
+    prior = dict(user_statements=[dict(type="mistake", text="Повторные входы 98765")])
+    local = store.Preferences(long_memory=True)
+    focused = dialogue.evidence("journal", d, local, "BTC", remembered=prior)
+    assert focused.index("Повторный вход") < focused.index("Против дневного")
+    assert "98765" not in focused and "Результат закрытых позиций 3 USDT" in focused
+    assert dialogue.evidence("journal", d, swing, "BTC", remembered=prior) == b
     assert json.dumps(r) == before
     assert dialogue.journal_text(d, novice) == dialogue.journal_text(d, swing)
 
@@ -1204,6 +1211,298 @@ def test_missing_personal_settings_are_not_inferred():
     assert kind == "profile"
     answer = dialogue.evidence(kind, {"per_trade": None}, store.Preferences(), coin, q)
     assert answer.count("не указан") == 3 and "%" not in answer
+
+
+def memory_ask(connect, q, uid=101, origin="web"):
+    with connect() as db:
+        store.enqueue(db, uid, q, str(uuid4()), origin)
+        job = store.claim(db)
+    dialogue.respond(connect, job)
+    with connect() as db:
+        return store.recent(db, uid, 1)[0]["answer"]
+
+
+def test_memory_outlives_chat_and_reaches_model_only_as_context(
+    connect, monkeypatch, overview_rows
+):
+    p = store.Preferences(
+        long_memory=True,
+        external=True,
+        watch="BTC",
+        goal="Соблюдать план",
+        note="Проверять объём",
+    )
+    with connect() as db:
+        store.save(db, 101, p)
+        store.put_cache(db, "market", overview_rows)
+    calls = []
+    monkeypatch.setenv("OPENAI_API_KEY", "offline-test")
+
+    def reply(url, **kw):
+        calls.append(kw["json"])
+        return SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: dict(
+                status="completed",
+                output=[
+                    dict(
+                        type="message",
+                        content=[dict(type="output_text", text="Помню твой план.")],
+                    )
+                ],
+            ),
+        )
+
+    monkeypatch.setattr(dialogue.requests, "post", reply)
+    assert "Запомнил" in memory_ask(connect, "Моя цель — следить за дисциплиной")
+    assert "Привычка" in memory_ask(connect, "Я обычно торгую утром", origin="voice")
+    assert "Ошибка" in memory_ask(
+        connect, "Запомни, я слишком рано закрываю позицию", origin="telegram"
+    )
+    assert "уже есть" in memory_ask(connect, "Запомни, я обычно торгую утром")
+    memory_ask(connect, "Запомни, я часто торгую DOT")
+    assert not calls
+    with connect() as db:
+        assert store.profile(db, 101)[0] == p
+        db.execute("UPDATE advisor_turns SET created_at=now()-interval '31 days'")
+        store.purge(db)
+        assert not store.recent(db, 101)
+        assert len(memory.snapshot(db, 101, p)["items"]) == 4
+    assert "дисциплиной" in memory_ask(connect, "Какие у меня цели?")
+    assert "слишком рано" in memory_ask(connect, "Какие ошибки я повторяю?")
+    with connect() as db:
+        store.clear(db, 101)
+    assert "Помню твой план" in memory_ask(connect, "Обзор рынка", origin="telegram")
+    assert len(calls) == 1
+    packet = json.loads(calls[0]["input"])
+    ctx = packet["long_term"]
+    assert {x["type"] for x in ctx["user_statements"]} == {"goal", "habit", "mistake"}
+    assert "DOT" not in calls[0]["input"] and not packet["past"]
+    assert "дисциплиной" not in packet["verified"] + calls[0]["instructions"]
+    assert all("id" not in x for x in ctx["user_statements"])
+    assert not ctx["historical_observations"]
+
+
+@pytest.mark.parametrize(
+    "q",
+    [
+        "Я часто торгую ночью?",
+        "Я часто держу телефон в руках",
+        "У меня была убыточная сделка вчера",
+        "Как избавиться от плохой привычки?",
+        "Если я часто захожу повторно, это плохо?",
+        "Не запоминай, я часто торгую ночью",
+        "Моя цель — что мне делать?",
+        "Запомни мой риск на сделку?",
+        "Запомни " + ("длинная фраза " * 30),
+    ],
+)
+def test_memory_does_not_turn_questions_into_facts(connect, q):
+    p = store.Preferences(long_memory=True)
+    with connect() as db:
+        store.save(db, 101, p)
+    memory_ask(connect, q)
+    with connect() as db:
+        assert not memory.snapshot(db, 101, p)["items"]
+
+
+def test_memory_settings_and_private_erasure(connect, monkeypatch):
+    monkeypatch.setattr(app, "telegram_user", lambda value: {"id": int(value)})
+    api = "/api/assistant"
+    h = {"X-Telegram-Init-Data": "101"}
+    other = {"X-Telegram-Init-Data": "102"}
+    with TestClient(app.app) as client:
+        assert client.delete(api + "/memory").status_code == 401
+        for header in (h, other):
+            assert client.put(
+                api + "/settings",
+                headers=header,
+                json={"long_memory": True, "goal": "По плану"},
+            ).is_success
+        memory_ask(connect, "Запомни, я часто вхожу на откате")
+        memory_ask(connect, "Запомни, я обычно торгую вечером", uid=102)
+        path = api + "/memory"
+        item = client.get(api, headers=h).json()["long_term"]["items"][0]
+        assert "откате" in item["body"]
+        assert (
+            client.delete(path + "/" + str(item["id"]), headers=other).status_code
+            == 404
+        )
+        assert "откате" in memory_ask(connect, "Что ты обо мне помнишь?")
+        assert client.delete(path + "/" + str(item["id"]), headers=h).is_success
+        with connect() as db:
+            assert not store.recent(db, 101, context=True)
+            assert store.recent(db, 101)
+        assert "откате" not in memory_ask(connect, "Что ты обо мне помнишь?")
+        memory_ask(connect, "Запомни, я часто торгую ночью")
+        assert client.delete(path, headers=h).is_success
+        assert not client.get(api, headers=h).json()["long_term"]["items"]
+        assert client.get(api, headers=h).json()["settings"]["goal"] == "По плану"
+        assert len(client.get(api, headers=other).json()["long_term"]["items"]) == 1
+        assert client.delete(api, headers=other).is_success
+        with connect() as db:
+            assert not db.execute(
+                "SELECT 1 FROM advisor_memories WHERE uid=102"
+            ).fetchone()
+
+
+def test_memory_off_revokes_pending_writes_and_rejects_secrets(connect):
+    p = store.Preferences(long_memory=True)
+    with connect() as db:
+        store.save(db, 101, p)
+        for text in (
+            "Запомни мой пароль abc",
+            "Запомни мой API key hello",
+            "Запомни https://example.org/",
+        ):
+            with pytest.raises(ValueError):
+                store.enqueue(db, 101, text, str(uuid4()), "telegram")
+    memory_ask(connect, "Моя цель — торговать реже")
+    memory_ask(connect, "Моя новая цель — вести дневник")
+    with connect() as db:
+        saved = memory.snapshot(db, 101, p)["items"]
+        assert len(saved) == 1 and "вести дневник" in saved[0]["body"]
+        store.enqueue(db, 101, "Запомни, я торгую на выходных", "pending", "telegram")
+        job = store.claim(db)
+        store.save(db, 101, store.Preferences(memory=False, long_memory=True))
+        assert not store.profile(db, 101)[0].long_memory
+    dialogue.respond(connect, job)
+    with connect() as db:
+        assert not db.execute("SELECT 1 FROM advisor_memories").fetchone()
+        assert not store.recent(db, 101)
+
+
+def test_pending_before_memory_reset_cannot_restore_user_statement(connect):
+    p = store.Preferences(long_memory=True)
+    with connect() as db:
+        store.save(db, 101, p)
+        store.enqueue(db, 101, "Запомни, я торгую по выходным", "old", "telegram")
+        memory.erase(db, 101)
+        job = store.claim(db)
+    dialogue.respond(connect, job)
+    with connect() as db:
+        assert not memory.snapshot(db, 101, p)["items"]
+        assert "не сохранена" in store.recent(db, 101)[0]["answer"]
+    memory_ask(connect, "Запомни, я обычно проверяю ключевые уровни")
+    assert "ключевые уровни" in memory_ask(connect, "Покажи память")
+    assert "ключевые уровни" not in memory_ask(connect, "Какие ошибки повторяются?")
+
+
+def memory_trade_records(days):
+    records = {}
+    for i in range(days):
+        start = (int(time.time()) // 86400 - i - 2) * 86400
+        for j in range(2):
+            t = start + 300 * j
+            ref = str(t)
+            records["trade", ref] = dict(
+                id=ref,
+                coin="BTC",
+                side="LONG",
+                net=-1 if not j else 2,
+                ts=t + 100,
+                opened=t,
+                closed=t + 100,
+                phase="D",
+                over=True,
+                initial="partial",
+            )
+    return records
+
+
+def seed_memory_trades(db, days=3):
+    broker.write_records(db, 101, memory_trade_records(days))
+    db.execute(
+        "UPDATE advisor_accounts SET history_at=now(),history_from=now()-interval '30 days' WHERE uid=101"
+    )
+
+
+def test_memory_rebuilds_on_bingx_sync_without_duplicate_observations(
+    connect, monkeypatch
+):
+    p = store.Preferences(account=True, long_memory=True)
+    with connect() as db:
+        fixture_view(db)
+        store.save(db, 101, p)
+    monkeypatch.setattr(
+        broker, "snapshot", lambda _: dict(positions=[], balance=100, equity=100)
+    )
+    monkeypatch.setattr(
+        broker, "history", lambda *args: (memory_trade_records(3), True)
+    )
+    for _ in range(2):
+        broker.update_account(connect, 101)
+        with connect() as db:
+            data = memory.snapshot(db, 101, p)
+            repeat = next(x for x in data["patterns"] if x["key"] == "repeat")
+            assert (repeat["n"], repeat["total"], repeat["days"]) == (3, 6, 3)
+            assert "Повторный вход" in str(memory.context(data, "Повторный вход"))
+            db.execute(
+                "UPDATE advisor_accounts SET history_at=now()-interval '5 minutes'"
+            )
+
+
+def test_confirmed_patterns_rebuild_replay_retention_and_account_reset(
+    connect, monkeypatch
+):
+    p = store.Preferences(account=True, long_memory=True)
+    with connect() as db:
+        fixture_view(db)
+        seed_memory_trades(db, 2)
+        store.save(db, 101, p)
+        assert not memory.snapshot(db, 101, p)["patterns"]
+        seed_memory_trades(db)
+        memory.learn(db, 101)
+        snapshot = memory.snapshot(db, 101, p)
+        repeated = next(x for x in snapshot["patterns"] if x["key"] == "repeat")
+        assert (
+            repeated["n"],
+            repeated["total"],
+            repeated["days"],
+            repeated["losses"],
+        ) == (3, 6, 3, 0)
+        assert {"over", "stop", "counter", "short_hold"} <= {
+            x["key"] for x in snapshot["patterns"]
+        }
+        for _ in range(2):
+            seed_memory_trades(db)
+            memory.learn(db, 101)
+        assert memory.snapshot(db, 101, p) == snapshot
+        assert not memory.snapshot(db, 101, p, ["ETH"])["patterns"]
+        assert not memory.snapshot(db, 101, p, ["BTC"], "SHORT")["patterns"]
+        db.execute("UPDATE advisor_accounts SET history_error=true")
+        db.execute("DELETE FROM advisor_records WHERE category='trade'")
+        memory.learn(db, 101)
+        assert memory.snapshot(db, 101, p) == snapshot
+    reply = memory_ask(connect, "Какие ошибки я повторяю?")
+    assert "Повторный вход" in reply and "не доказывает" in reply
+    with connect() as db:
+        db.execute("UPDATE advisor_memory_days SET day=day-100")
+        db.execute("UPDATE advisor_accounts SET history_error=false")
+        memory.learn(db, 101)
+        store.purge(db)
+        assert memory.snapshot(db, 101, p)["patterns"]
+        db.execute("UPDATE advisor_memory_days SET day=day-366")
+        store.purge(db)
+        assert not db.execute("SELECT 1 FROM advisor_memory_days").fetchone()
+        seed_memory_trades(db)
+        memory.learn(db, 101)
+        store.reset_account(db, 101)
+        assert not db.execute("SELECT 1 FROM advisor_memory_days").fetchone()
+
+
+def test_erased_patterns_do_not_reappear_on_next_import(connect):
+    p = store.Preferences(account=True, long_memory=True)
+    with connect() as db:
+        fixture_view(db)
+        seed_memory_trades(db)
+        store.save(db, 101, p)
+        assert memory.snapshot(db, 101, p)["patterns"]
+        memory.erase(db, 101)
+        seed_memory_trades(db)
+        memory.learn(db, 101)
+        assert not memory.snapshot(db, 101, p)["patterns"]
+        assert len(broker.activity(db, 101, "trade", 0)) == 6
 
 
 def test_signal_owner_and_profile(connect):

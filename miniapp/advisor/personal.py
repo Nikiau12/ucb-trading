@@ -121,10 +121,18 @@ _GOAL_FOCUS = (
 )
 
 
-def observations(report, p):
+def observations(report, p, remembered=None):
     priorities = [
         titles for pattern, titles in _GOAL_FOCUS if re.search(pattern, p.goal, re.I)
     ]
+    # Memory can prioritize a measured observation, never supply one.
+    if remembered and p.long_memory and p.memory:
+        for item in remembered["user_statements"]:
+            priorities.extend(
+                titles
+                for pattern, titles in _GOAL_FOCUS
+                if re.search(pattern, item["text"], re.I)
+            )
     if p.trading in ("скальпинг", "внутри дня"):
         priorities.append(("С четвёртой", "Повторный вход"))
     elif p.trading in ("среднесрочная", "долгосрочная"):

@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 
 from psycopg.types.json import Jsonb
 
-from . import store
+from . import memory, store
 from .market import DAY, at_entry
 from .risk import num, portfolio
 
@@ -347,3 +347,7 @@ def update_account(connect, uid):
                 utc(t),
             ),
         )
+        if memory.enabled(p) and (
+            not last or retrying or any(k == "trade" for k, _ in records)
+        ):
+            memory.learn_safely(db, uid)
