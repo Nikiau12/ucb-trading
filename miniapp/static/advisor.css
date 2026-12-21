@@ -1,0 +1,48 @@
+.home-light .bottom-nav{grid-template-columns:repeat(5,minmax(0,1fr));gap:3px;padding-inline:8px}
+.home-light .bottom-nav button{padding-inline:2px;min-width:0;overflow-wrap:anywhere;font-size:clamp(10px,2.94vw,13px)}
+.home-light .bottom-nav button[data-target=assistant]{letter-spacing:.03em;background:var(--blue-soft);color:var(--blue);font-weight:700;border-radius:22px}
+.home-light .bottom-nav button[data-target=assistant].active{background:var(--blue);color:var(--bg)}
+.ucb-assist{max-width:730px;margin:auto;line-height:1.5;overflow-wrap:anywhere}
+.ucb-assist h1,.ucb-assist h2,.ucb-assist p{margin:0}
+.ucb-assist h1{font-size:26px;line-height:1.15;letter-spacing:-.04em}
+.ucb-assist h2{font-size:17px;letter-spacing:-.025em}
+.ucb-assist .ua-top,.ucb-assist .ua-row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.ucb-assist .ua-top{margin:8px 0 18px}
+.ucb-assist .ua-tag{font:600 10px var(--sans);text-transform:uppercase;letter-spacing:.15em;color:var(--blue);margin-bottom:6px}
+.ucb-assist .ua-sub{font-size:12px;line-height:1.55;color:var(--muted);margin:5px 0}
+.ucb-assist .ua-box,.ucb-assist .ua-ask,.ucb-assist .ua-form{padding:18px;border-radius:19px;border:1px solid var(--line);background:var(--panel);margin-bottom:12px}
+.ucb-assist .ua-ask{background:linear-gradient(132deg,var(--blue-soft),var(--panel) 78%);border-color:var(--line-strong)}
+.ucb-assist .ua-actions{display:flex;flex-wrap:wrap;gap:7px;margin:13px 0 0}
+.ucb-assist button,.ua-open{display:inline-flex;align-items:center;justify-content:center;gap:6px;border-radius:12px;min-height:43px;padding:8px 12px;background:var(--panel-2);color:var(--text);font:550 13px var(--sans);border:1px solid var(--line-strong)}
+.ucb-assist .ua-go{background:var(--blue);color:var(--bg);font-weight:650;border:0}
+.ucb-assist .ua-danger{color:var(--red)}
+.ucb-assist .ua-good{color:var(--green)}
+.ucb-assist button:disabled{opacity:.45}
+.ucb-assist input:not([type=checkbox]),.ucb-assist select,.ucb-assist textarea{border:1px solid var(--line-strong);border-radius:11px;background:var(--bg);color:var(--text);font:400 16px/1.4 var(--sans);padding:11px;width:100%;min-width:0;display:block;margin-top:6px}
+.ucb-assist .ua-compose{display:flex;gap:8px;align-items:stretch;margin-top:14px}
+.ucb-assist .ua-compose textarea{margin:0;height:66px;resize:vertical;flex:1}
+.ucb-assist .ua-compose button{font-size:22px;min-width:50px}
+.ucb-assist .ua-row{padding:11px 0;font-size:14px;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}
+.ucb-assist .ua-row:last-child{border-bottom:none}
+.ucb-assist .ua-row b{font-weight:600;text-align:right}
+.ucb-assist .ua-quote{white-space:pre-wrap;line-height:1.55;font-size:14px;margin:4px 0 16px}
+.ucb-assist .ua-question{max-width:90%;width:fit-content;margin:10px 0 14px auto;padding:10px 14px;border-radius:15px 15px 3px 15px;background:var(--blue-soft);font-size:14px}
+.ucb-assist label{font-size:13px;display:block;margin:13px 0}
+.ucb-assist label.ua-toggle{display:flex;align-items:center;gap:11px;min-height:42px;margin:6px 0}
+.ucb-assist input[type=checkbox]{width:20px;height:20px;accent-color:var(--blue);flex:none}
+.ucb-assist details{border-top:1px solid var(--line);margin-top:15px;padding-top:3px}
+.ucb-assist summary{font-weight:600;font-size:14px;padding:13px 0;cursor:pointer}
+.ucb-assist a{color:var(--blue);text-decoration:none;font-size:14px}
+.ucb-assist .ua-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:14px 0}
+.ucb-assist .ua-stat{background:var(--panel-2);border-radius:13px;padding:12px;min-width:0}
+.ucb-assist .ua-stat b{font-size:20px;display:block;font-weight:600;letter-spacing:-.03em;font-variant-numeric:tabular-nums}
+.ucb-assist .ua-stat small{color:var(--muted);font-size:12px}
+.ucb-assist .ua-timeline{display:flex;align-items:center;gap:4px;height:70px;margin:14px 0}
+.ucb-assist .ua-timeline span{display:flex;flex:1;height:100%;align-items:flex-end}
+.ucb-assist .ua-timeline i{width:100%;border-radius:3px;background:var(--green)}
+.ucb-assist .ua-timeline .ua-down{align-items:flex-start}
+.ucb-assist .ua-timeline .ua-down i{background:var(--red)}
+.ua-open{width:100%;margin:10px auto 14px;color:var(--blue)}
+.ucb-assist .ua-symbol{display:block;width:100%;padding:11px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--text);font:inherit}
+.ucb-assist svg{display:block;width:100%;margin:10px 0}
+@media(max-width:380px){.ucb-assist .ua-box,.ucb-assist .ua-ask,.ucb-assist .ua-form{padding:13px}.ucb-assist h1{font-size:22px}.ucb-assist .ua-top{flex-wrap:wrap}}

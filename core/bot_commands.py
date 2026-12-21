@@ -8,6 +8,7 @@ from aiogram.types import BotCommand
 
 PUBLIC_COMMANDS = (
     ("start", "Start and choose a language"),
+    ("ai", "Personal assistant"),
     ("help", "How the bot works"),
     ("plan", "Plan for a USDT pair"),
     ("scan", "Scan liquid markets"),
@@ -24,6 +25,7 @@ MENU_LANGUAGES = ("en", "ru", "de", "fr", "es")
 
 _MENU_TEXT = {
     "ru": {
+        "ai": "Личный ассистент",
         "start": "Старт и выбор языка",
         "help": "Как работает бот",
         "plan": "План по паре USDT",
@@ -37,6 +39,7 @@ _MENU_TEXT = {
         "status": "Статус доступа",
     },
     "de": {
+        "ai": "Persönlicher Assistent",
         "start": "Start und Sprache wählen",
         "help": "So funktioniert der Bot",
         "plan": "Plan für ein USDT-Paar",
@@ -50,6 +53,7 @@ _MENU_TEXT = {
         "status": "Zugangsstatus",
     },
     "fr": {
+        "ai": "Assistant personnel",
         "start": "Démarrer et choisir la langue",
         "help": "Comment fonctionne le bot",
         "plan": "Plan pour une paire USDT",
@@ -63,6 +67,7 @@ _MENU_TEXT = {
         "status": "Statut d'accès",
     },
     "es": {
+        "ai": "Asistente personal",
         "start": "Inicio y elección de idioma",
         "help": "Cómo funciona el bot",
         "plan": "Plan para un par USDT",
