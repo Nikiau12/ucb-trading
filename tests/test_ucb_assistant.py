@@ -374,6 +374,125 @@ def test_privacy_boundaries_and_confirmation(connect, monkeypatch):
         assert store.recent(db, 42) == []
 
 
+def mock_explanation(monkeypatch, text):
+    monkeypatch.setenv("OPENAI_API_KEY", "offline-test")
+
+    def reply(url, **options):
+        return SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {
+                "status": "completed",
+                "output": [
+                    {
+                        "type": "message",
+                        "content": [{"type": "output_text", "text": text}],
+                    }
+                ],
+            },
+        )
+
+    monkeypatch.setattr(dialogue.requests, "post", reply)
+
+
+@pytest.mark.parametrize(
+    "comment",
+    [
+        "Закрытие BTC — 45 957,5 USDT, изменение −1,22 %.",
+        "Закрытие BTC — 45\u202f957,50 USDT, изменение -1,22\u00a0%.",
+        "Закрытие BTC — 45\u00a0957.5 USDT, изменение − 1,22%.",
+        "Закрытие BTC — 45\u2009957,5 USDT.",
+        "Дневное снижение пока не перешло в устойчивый рост.",
+    ],
+)
+def test_localized_prices_preserve_verified_explanation(monkeypatch, comment):
+    mock_explanation(monkeypatch, comment)
+    result, model = dialogue.explain(
+        "Рынок BTC",
+        "BTC · закрытие 4ч 45957.5 USDT · 24ч -1.22%",
+        [],
+        store.Preferences(),
+        "ru",
+        False,
+    )
+    assert result == comment
+    assert model == "gpt-6-luna"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "45 957,6",
+        "45 957,50001",
+        "45",
+        "957.5",
+        "+1,22%",
+        "1,22%",
+        "−1,22",
+        "−1,23 %",
+        "45957,5 %",
+        "− 45 957,5",
+    ],
+)
+def test_unknown_price_sign_or_unit_still_blocked(monkeypatch, value):
+    mock_explanation(monkeypatch, "BTC " + value)
+    with pytest.raises(ValueError, match="unverified numbers"):
+        dialogue.explain(
+            "Рынок BTC",
+            "BTC · закрытие 4ч 45957.5 USDT · 24ч -1.22%",
+            [],
+            store.Preferences(),
+            "ru",
+            False,
+        )
+
+
+def test_market_turn_preserves_card_and_rejects_only_bad_figures(
+    connect, monkeypatch, caplog
+):
+    with connect() as db:
+        store.save(db, 42, store.Preferences(external=True))
+        store.put_cache(
+            db,
+            "market",
+            {
+                "BTC": dict(
+                    price=45957.5,
+                    change=-1.22,
+                    daily="D",
+                    h4="R",
+                    k2="R",
+                    k3="R",
+                    adx=13.5,
+                    low=43811.1,
+                    high=47451.8,
+                    atr=1.968,
+                    at=int(time.time()),
+                )
+            },
+        )
+
+    def ask(reply):
+        mock_explanation(monkeypatch, reply)
+        with connect() as db:
+            store.enqueue(db, 42, "Рынок BTC", str(uuid4()), "web")
+            job = store.claim(db)
+        dialogue.respond(connect, job)
+        with connect() as db:
+            return store.recent(db, 42, 1)[0]
+
+    comment = "На дневном графике снижение, у BTC закрытие 45\u202f957,50 USDT."
+    ok = ask(comment)
+    assert ok["model"] == "gpt-6-luna"
+    assert ok["answer"].startswith(comment + "\n\nРынок ·")
+    assert "45957.5 USDT · 24ч -1.22%" in ok["answer"]
+    mismatch = ask("BTC +1,22% при цене 99 123,4 USDT.")
+    assert mismatch["model"] == "UCB"
+    assert "99 123" not in mismatch["answer"]
+    assert "45957.5 USDT · 24ч -1.22%" in mismatch["answer"]
+    assert "unverified_numbers" in caplog.text
+    assert "99 123" not in caplog.text
+
+
 def test_voice_uses_recorded_audio(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "offline-test")
 
