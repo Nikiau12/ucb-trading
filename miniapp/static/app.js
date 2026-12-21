@@ -985,6 +985,7 @@ async function openSignalDetail(signalId){
   await loadHomeChart();
 }
 function showView(name,navTarget=name){
+  if(name!=='assistant')window.ucbAdvisor.leaveChat();
   document.querySelectorAll('.view').forEach(view=>view.classList.toggle('active',view.dataset.view===name));
   document.querySelectorAll('.bottom-nav button').forEach(button=>button.classList.toggle('active',button.dataset.target===navTarget));
   window.scrollTo({top:0,behavior:'instant'});

@@ -24,6 +24,20 @@ const init=new URLSearchParams(data).toString();
   return r.continue();
  });
  await page.goto(base+'/?view=assistant');
+ const input=page.getByRole('textbox',{name:'Вопрос ассистенту'});
+ const send=page.locator('#advisor .ua-compose button');
+ const history=page.locator('#advisor .ua-history');
+ async function checkChat(){
+   const bounds=await page.evaluate(()=>{
+     const box=q=>document.querySelector(q).getBoundingClientRect();
+     const bar=box('.bottom-nav'),form=box('#advisor .ua-compose'),chat=box('#advisor .ua-history');
+     return [chat.bottom<=form.top,form.bottom<=bar.top,bar.top-form.bottom<16,form.width>=innerWidth-24,
+       Math.abs(bar.bottom-innerHeight)<2,document.documentElement.scrollHeight<=innerHeight+1];
+   });
+   assert.ok(bounds.every(Boolean),'chat layout '+bounds);
+   assert.equal(await page.locator('#advisor .ua-box,#advisor .ua-prompts,#advisor details').count(),0);
+   assert.doesNotMatch(await page.locator('#advisor').innerText(),/Состояние рынка|Календарь и новости/);
+ }
  const filterBar=page.locator('#diary .ua-filters');
  const showFilters=()=>filterBar.evaluate(x=>window.scrollBy(0,x.getBoundingClientRect().top-136));
  const check=async(label)=>{
@@ -33,6 +47,7 @@ const init=new URLSearchParams(data).toString();
    if(label==='ua-diary-long')await page.evaluate(()=>window.scrollTo(0,0));
    const app=await page.evaluate(()=>[innerWidth,document.documentElement.scrollWidth]);
    assert(app[1]<=app[0]+1,'overflow '+label+' '+app);
+   if(label==='ua-chat'||label==='ua-response')await checkChat();
    if(label.startsWith('ua-diary')||label==='ua-equity'||label==='ua-scenario'){
      const layout=await page.locator('#diary').evaluate(root=>{
        const panels=[...root.querySelectorAll('.ua-box,.ua-stat')];
@@ -76,9 +91,11 @@ const init=new URLSearchParams(data).toString();
  await page.locator('#advisor h1').click();
  await check('ua-settings');
  await page.locator('button[type="submit"].ua-go').click();
- await page.getByRole('button',{name:'Рынок BTC',exact:true}).waitFor();
+ await input.waitFor();
  await check('ua-chat');
- await page.getByRole('button',{name:'Рынок BTC',exact:true}).click();
+ assert(await send.isDisabled());
+ await input.fill('Рынок BTC');
+ await send.click();
  await page.locator('.ua-quote').filter({hasText:/свеч|закрыт/i}).waitFor();
  console.log((await page.locator('.ua-quote').last().innerText()).slice(0,200));
  await check('ua-response');
@@ -128,13 +145,13 @@ const init=new URLSearchParams(data).toString();
  assert(await style('detail').isChecked());
  await coin('BTC').click();await style('short').click();
  await page.locator('button[type="submit"].ua-go').click();
- await page.getByRole('button',{name:'Рынок SOL',exact:true}).waitFor();
+ await input.waitFor();
  await page.getByRole('button',{name:'Настройки',exact:true}).click();
  assert.deepEqual(await watched(),['SOL']);
  assert(await style('short').isChecked());
  await coin('SOL').click();
  await page.locator('button[type="submit"].ua-go').click();
- await page.getByRole('button',{name:'Рынок BTC',exact:true}).waitFor();
+ await input.waitFor();
  await page.getByRole('button',{name:'Настройки',exact:true}).click();
  assert.deepEqual(await watched(),[]);
  const legacy=await page.request.put(base+'/api/assistant/settings',{headers:{'X-Telegram-Init-Data':init},data:{watch:'ethereum, BTC-USDT, DOT'}});
@@ -144,13 +161,13 @@ const init=new URLSearchParams(data).toString();
  assert.deepEqual(await watched(),['BTC','ETH']);
  await page.locator('[name="goal"]').fill(goal);
  await page.locator('button[type="submit"].ua-go').click();
- await page.getByRole('button',{name:'Рынок ETH',exact:true}).waitFor();
+ await input.waitFor();
  await page.getByRole('button',{name:'Настройки',exact:true}).click();
  await page.getByText(/прежнем списке.*DOT/).waitFor();
  await page.getByText('Сбросить список').click();
  assert.deepEqual(await watched(),[]);
  await page.locator('button[type="submit"].ua-go').click();
- await page.getByRole('button',{name:'Рынок BTC',exact:true}).waitFor();
+ await input.waitFor();
  await page.getByRole('button',{name:'Настройки',exact:true}).click();
  assert.equal(await page.getByText(/прежнем списке/).count(),0);
  await page.getByText('Удалить все данные AI').click();
@@ -159,16 +176,42 @@ const init=new URLSearchParams(data).toString();
  // Neither a provider-enabled profile nor reply metadata should change the product name.
  await page.route('**/api/assistant',r=>r.fulfill({json:{
    settings:{external:true,voice:true},capabilities:{openai:true},online:true,
-   turns:[{question:'Тест',answer:'Сохранённый ответ',model:'OpenAI'}],
-   market:{},news:[],feed_errors:[]
+   turns:[...Array.from({length:12},(_,i)=>({question:'Вопрос '+i,answer:'Старый ответ '.repeat(16)})),
+     {question:'Тест',answer:'Сохранённый ответ',model:'OpenAI'}],
+   market:{BTC:{daily:'D',h4:'U'}},news:[{title:'Тестовая новость',url:'https://example.test'}],feed_errors:[]
  }}));
  await page.route('**/api/assistant/ask',r=>r.fulfill({json:{id:7}}));
- await page.route('**/api/assistant/answer/7',r=>r.fulfill({json:{answer:'Новый ответ',model:'gpt-test'}}));
+ await page.route('**/api/assistant/answer/7',r=>r.fulfill({json:{answer:'Длинный ответ. '.repeat(110)+'Новый ответ',model:'gpt-test'}}));
  await page.reload();
  await page.getByText('Сохранённый ответ',{exact:true}).waitFor();
- await page.getByRole('button',{name:'Рынок BTC',exact:true}).click();
- await page.getByText('Новый ответ',{exact:true}).waitFor();
- assert.deepEqual(await page.locator('#advisor .ua-tag').allTextContents(),['UCB AI','UCB AI','UCB AI']);
+ await checkChat();
+ assert.equal(await history.locator('.ua-question').count(),13);
+ const atBottom=()=>history.evaluate(x=>Math.abs(x.scrollHeight-x.clientHeight-x.scrollTop)<3);
+ assert(await atBottom());
+ await input.fill('Рынок BTC');
+ await input.press('Shift+Enter');
+ assert.equal(await input.inputValue(),'Рынок BTC\n');
+ await input.press('Enter');
+ await history.getByText(/Новый ответ/).waitFor();
+ assert(await atBottom());
+ if(process.env.UCB_SHOTS)await page.screenshot({path:process.env.UCB_SHOTS+'/ua-chat-history.png'});
+ await history.evaluate(x=>x.scrollTop=0);
+ await page.getByRole('button',{name:'К последнему сообщению'}).click();
+ assert(await atBottom());
+ assert.deepEqual(await history.locator('.ua-tag').allTextContents(),Array(14).fill('UCB AI'));
+ await input.fill('Черновик\n'.repeat(12));
+ await checkChat();
+ await page.setViewportSize({width:390,height:390});
+ await page.locator('body.ua-keyboard').waitFor();
+ const field=await input.boundingBox();
+ assert(field.y+field.height<=390&&field.height<110);
+ if(process.env.UCB_SHOTS)await page.screenshot({path:process.env.UCB_SHOTS+'/ua-chat-compact.png'});
+ await page.setViewportSize({width:390,height:830});
+ await page.locator('.bottom-nav').waitFor();
+ await page.getByRole('button',{name:'Настройки',exact:true}).click();
+ assert.equal(await page.locator('body.ua-in-chat').count(),0);
+ await page.getByRole('button',{name:'Назад',exact:true}).click();
+ assert.equal(await input.inputValue(),'Черновик\n'.repeat(12));
  assert.doesNotMatch(await page.locator('#advisor').innerText(),/openai|gpt-test/i);
  assert.deepEqual(errors,[]);
  console.log('UCB assistant mobile and tablet OK');
