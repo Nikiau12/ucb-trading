@@ -28,6 +28,7 @@ from miniapp.advisor import (
     portrait,
     risk,
     store,
+    topics,
     views,
 )
 
@@ -1575,6 +1576,80 @@ def memory_ask(connect, q, uid=101, origin="web"):
     dialogue.respond(connect, job)
     with connect() as db:
         return store.recent(db, uid, 1)[0]["answer"]
+
+
+def test_topic_limit_blocks_unrelated_requests_and_preserves_trading(
+    connect, monkeypatch, overview_rows, position, order
+):
+    profile = store.Preferences(
+        account=True, external=True, long_memory=True, total=1.5
+    )
+    snapshot = risk.portfolio({"balance": 1000, "equity": 1000}, [position], [order])
+    with connect() as db:
+        fixture_view(db)
+        store.save(db, 101, profile)
+        seed_memory_trades(db)
+        store.put_cache(db, "market", overview_rows)
+        db.execute(
+            "UPDATE advisor_accounts SET snapshot=%s::jsonb,as_of=now() WHERE uid=101",
+            (json.dumps(snapshot),),
+        )
+    calls = []
+    monkeypatch.setenv("OPENAI_API_KEY", "offline")
+
+    def explain(q, facts, previous, *args, **kwargs):
+        calls.append((q, facts, [x["question"] for x in previous]))
+        return "Проверил сводку.", "offline-test"
+
+    monkeypatch.setattr(dialogue, "explain", explain)
+    with monkeypatch.context() as blocked:
+        blocked.setattr(
+            views, "dashboard", lambda *args: pytest.fail("unrelated account read")
+        )
+        assert memory_ask(connect, "создай калькулятор") == topics.REFUSAL
+    assert topics.request("Что скажешь по этому поводу?") is None
+    assert topics.request("Что с XMR?") == "Что с XMR?"
+    assert not calls
+    assert "Рынок ·" in memory_ask(connect, "Рынок BTC")
+    assert "Рынок ·" in memory_ask(connect, "А почему?")
+    assert (
+        memory_ask(connect, "А как сварить пасту?", origin="telegram") == topics.REFUSAL
+    )
+    assert (
+        memory_ask(connect, "Запомни мой рецепт супа", origin="voice") == topics.REFUSAL
+    )
+    assert len(calls) == 2
+
+    mixed = "Создай калькулятор для BTC и покажи мои сделки BingX"
+    assert "Результат закрытых позиций" in memory_ask(connect, mixed)
+    assert calls[-1][0] == "покажи мои сделки BingX"
+    assert "Результат закрытых позиций" in memory_ask(
+        connect, "Что скажешь по этому поводу?"
+    )
+    assert calls[-1][0] == "Что скажешь по этому поводу?"
+    assert "покажи мои сделки BingX" in calls[-1][2]
+    assert "калькулятор" not in str(calls).lower()
+
+    stress = memory_ask(connect, "Что если добавить риск 1%?")
+    assert "составит 2% баланса, или 20 USDT" in stress
+    assert "Личный лимит 1.5% превышен." in stress
+    with connect() as db:
+        assert not memory.snapshot(db, 101, profile)["items"]
+
+
+def test_model_topic_refusal_does_not_append_the_market_card(
+    connect, monkeypatch, overview_rows
+):
+    with connect() as db:
+        store.save(db, 101, store.Preferences(external=True))
+        store.put_cache(db, "market", overview_rows)
+    mock_explanation(monkeypatch, topics.REFUSAL_MARKER)
+    assert (
+        memory_ask(connect, "Рынок BTC: подбери костюм для трейдера.") == topics.REFUSAL
+    )
+    with connect() as db:
+        turn = store.recent(db, 101, 1)[0]
+        assert turn["kind"] == "out_of_scope||30|" and turn["model"] == "UCB"
 
 
 def test_memory_outlives_chat_and_reaches_model_only_as_context(
