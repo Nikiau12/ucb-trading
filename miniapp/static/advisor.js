@@ -36,9 +36,10 @@ window.ucbAdvisor=(()=>{
     action(head,label,fn);
   }
   function configure(){editing=true}
-  function memoryList(form,data){
+  function memoryList(form,data,profile){
     const panel=details(form,'Что запомнил UCB AI');
     const content=el(panel,'div');
+    sub(panel,'Напиши «Мой портрет» в чате. Совпадения по сделкам не доказывают причину убытка.');
     sub(panel,'Очистка памяти не удаляет чат, цель и заметку из настроек. После сброса учитываются только новые закрытия.');
     const status=el(panel,'p','ua-sub');
     status.setAttribute('role','status');
@@ -62,11 +63,17 @@ window.ucbAdvisor=(()=>{
     }
     function render(){
       content.replaceChildren();
+      if(profile.goal){
+        sub(content,'Цель из настроек');
+        el(content,'p','',profile.goal);
+        if(data.goal_comparison)sub(content,'BingX · '+data.goal_comparison);
+      }
       if(data.items.length)sub(content,'С твоих слов');
       for(const item of data.items){
         const entry=el(content,'div');
-        el(entry,'b','',item.label);
+        el(entry,'b','',item.label+(item.automatic?' · из переписки':''));
         el(entry,'p','',item.body);
+        if(item.comparison)sub(entry,'BingX · '+item.comparison);
         remove(entry,'Забыть запись','/memory/'+item.id,()=>{
           data.items=data.items.filter(x=>x.id!==item.id);
         });
@@ -78,7 +85,7 @@ window.ucbAdvisor=(()=>{
       }
       if(!data.items.length&&!data.patterns.length)sub(content,'Сохранённых записей и повторяющихся наблюдений пока нет.');
       remove(content,'Очистить долгосрочную память','/memory',()=>{
-        data.items=[];data.patterns=[];
+        data.items=[];data.patterns=[];delete data.goal_comparison;
       });
     }
     render();
@@ -178,7 +185,7 @@ window.ucbAdvisor=(()=>{
     sub(form,'История в UCB хранится до 30 дней. При выключенной памяти ответы доступны до 10 минут без продолжения контекста.');
     const note=field(form,'note','Что запомнить обо мне','area');
     const longMemory=field(form,'long_memory','Долгосрочная память','check');
-    sub(form,'Напиши «Запомни, я часто вхожу повторно после убытка». До 20 записей о целях, привычках и ошибках сохраняются до удаления. Бот также запоминает прямые утверждения о них.');
+    sub(form,'UCB AI выделяет цели, привычки и ошибки из твоих сообщений, в том числе из доступной переписки за 30 дней. Можно также написать «Запомни…». До 20 записей хранятся до удаления, из них до 15 автоматических.');
     sub(form,'При анализе BingX храним дневные счётчики до года. Показываем повторы минимум в три разных дня. Очистка чата оставляет память, отключение удаляет её.');
     const warning=el(form,'p','ua-danger','После сохранения долгосрочные записи и наблюдения будут удалены.');
     function memoryState(){
@@ -187,7 +194,7 @@ window.ucbAdvisor=(()=>{
       warning.hidden=!p.long_memory||longMemory.checked;
     }
     memory.onchange=longMemory.onchange=memoryState;memoryState();
-    if(d.long_term)memoryList(form,d.long_term);
+    if(d.long_term)memoryList(form,d.long_term,p);
     el(form,'h2','ua-section','Текст и голос');
     const provider=field(form,'external','Разрешаю передавать в UCB AI мои вопросы, связанные с ними сводки, заметку, контекст беседы и подходящие записи памяти','check');
     const voice=field(form,'voice','Разрешаю передавать в UCB AI мои голосовые сообщения для расшифровки','check');

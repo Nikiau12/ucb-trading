@@ -25,6 +25,7 @@ from miniapp.advisor import (
     market,
     memory,
     personal,
+    portrait,
     risk,
     store,
     views,
@@ -1503,6 +1504,249 @@ def test_erased_patterns_do_not_reappear_on_next_import(connect):
         memory.learn(db, 101)
         assert not memory.snapshot(db, 101, p)["patterns"]
         assert len(broker.activity(db, 101, "trade", 0)) == 6
+
+
+@pytest.mark.parametrize(
+    "q",
+    [
+        "Если я часто захожу в лонг, что будет?",
+        "Мой друг говорит, что я слишком рано закрываю сделки.",
+        "Мой друг часто заходит в сделки после стопа.",
+        "Забудь, что я часто торгую ночью.",
+        "Я обычно торгую ночью. Не запоминай это.",
+        "Я обычно торгую ночью? Что с рынком?",
+        "Я больше не торгую по ночам.",
+        "Я вчера открыл сделку на ETH.",
+        "Раньше я часто увеличивал риск после убытка.",
+        "Я обычно торгую утром, мой пароль example",
+        "Допустим, я хочу увеличить риск после убытка",
+        "Она написала «Я торгую только ночью».",
+        "Пример. «Я часто торгую утром».",
+        "Хочу узнать свой риск на сделку",
+        "Я часто забываю телефон дома",
+        "Хочу сделать ремонт",
+    ],
+)
+def test_portrait_rejects_nonfacts(q):
+    assert not portrait.candidates(q)
+    assert memory.intent(q) != "remember"
+
+
+def test_automatic_profile_scoped_to_real_market_evidence(connect):
+    p = store.Preferences(
+        account=True,
+        long_memory=True,
+        goal="Перестать превышать риск",
+        experience="1–3 года",
+    )
+    with connect() as db:
+        fixture_view(db)
+        records = memory_trade_records(3)
+        for row in records.values():
+            row.update(
+                size=100 if row["net"] < 0 else 200, leverage=2 if row["net"] < 0 else 4
+            )
+        broker.write_records(db, 101, records)
+        db.execute(
+            "UPDATE advisor_accounts SET history_at=now(),history_from=now()-interval '30 days'"
+        )
+        store.save(db, 101, p)
+    q = "После убытка на BTC я часто повышаю плечо в лонге."
+    assert "Добавил в портрет" in memory_ask(connect, q, origin="telegram")
+    memory_ask(connect, "После убытка на ETH я часто захожу снова.", origin="voice")
+    memory_ask(
+        connect, "После убытка на BTC в шорт я обычно увеличиваю размер позиции."
+    )
+    memory_ask(connect, "Постоянно увеличиваю размер позиции после убытка на BTC.")
+    memory_ask(connect, q.upper())
+    with connect() as db:
+        data = memory.snapshot(db, 101, p)
+        assert len(data["items"]) == 4 and all(x["automatic"] for x in data["items"])
+        assert (
+            "Превыш" in data["goal_comparison"]
+            or "выше личного" in data["goal_comparison"]
+        )
+        comparisons = {i["body"]: i["comparison"] for i in data["items"]}
+        assert "BTC LONG · Рост плеча" in comparisons[q[:-1]]
+        assert (
+            "3 из 6" in comparisons[q[:-1]] and "убыточных — 0" in comparisons[q[:-1]]
+        )
+        assert any("Рост размера" in v for v in comparisons.values())
+        assert all(
+            v.startswith("Недостаточно")
+            for k, v in comparisons.items()
+            if "ETH" in k or "шорт" in k
+        )
+        btc = memory.snapshot(db, 101, p, ("BTC",), "LONG")
+        assert len(btc["items"]) == 2
+        packet = memory.context(btc, "Почему я увеличиваю плечо?")
+        assert "Рост плеча" in packet["user_statements"][0]["related_bingx"]
+        assert "ETH" not in str(packet) and "шорт" not in str(packet)
+        store.clear(db, 101)
+    answer = memory_ask(connect, "Мой портрет")
+    assert "Опыт · 1–3 года" in answer and p.goal in answer and "3 из 6" in answer
+    assert "не доказывает" in answer
+    with connect() as db:
+        store.reset_account(db, 101)
+        p, _ = store.profile(db, 101)
+        data = memory.snapshot(db, 101, p)
+        assert len(data["items"]) == 4 and not data["patterns"]
+        assert all(not x["comparison"] for x in data["items"])
+        assert "goal_comparison" not in data
+
+
+def test_portrait_separates_mixed_messages_and_preserves_profile(connect):
+    p = store.Preferences(long_memory=True, goal="Управлять риском", watch="ETH")
+    with connect() as db:
+        store.save(db, 101, p)
+    reply = memory_ask(
+        connect,
+        "Хочу научиться соблюдать риск на сделку. Мне сложно вовремя закрыть убыточную позицию. Я обычно торгую утром. Какой у меня стиль торговли?",
+    )
+    assert "Добавил в портрет" in reply and "стиль" in reply.lower()
+    with connect() as db:
+        assert store.profile(db, 101)[0] == p
+        data = memory.snapshot(db, 101, p)
+        assert {x["kind"] for x in data["items"]} == {"goal", "mistake", "habit"}
+        assert "Какой" not in str(data)
+    assert "Добавил" not in memory_ask(connect, "Я обычно торгую утром.")
+    assert "Мне сложно" in memory_ask(connect, "Какие ошибки я повторяю?")
+    assert p.goal in memory_ask(connect, "Покажи память")
+
+
+def test_portrait_backfill_only_retained_user_text_once_and_respects_reset(connect):
+    p = store.Preferences(long_memory=True)
+    with connect() as db:
+        store.save(db, 101, store.Preferences())
+        store.save(db, 102, store.Preferences())
+        for idx, question in enumerate(
+            [
+                "Какой у меня риск на сделку?",
+                "После убытка я часто захожу снова на ETH.",
+                "Хочу научиться соблюдать дисциплину.",
+                "Я часто торгую на SOL.",
+                "Я обычно торгую на BTC.",
+            ]
+        ):
+            db.execute(
+                """INSERT INTO advisor_turns(uid,request_id,origin,question,answer,kind,created_at,finished_at)
+              VALUES(%s,%s,'web',%s,'Я обычно торгую в выходные','chat||30|',
+              now()-interval '1 day'*%s,now())""",
+                (102 if idx == 4 else 101, str(idx), question, 31 if idx == 3 else 2),
+            )
+        store.save(db, 101, p)
+        memory.review_pending(db)
+        memory.review_pending(db)
+        items = memory.snapshot(db, 101, p)["items"]
+        assert len(items) == 2 and {x["kind"] for x in items} == {"goal", "habit"}
+        assert "выходные" not in str(items) and "SOL" not in str(items)
+        assert not db.execute("SELECT 1 FROM advisor_memories WHERE uid=102").fetchone()
+        memory.erase(db, 101)
+        memory.review_pending(db)
+        assert not memory.snapshot(db, 101, p)["items"]
+        store.save(db, 102, p)
+        memory.erase(db, 102)
+        memory.review_pending(db)
+        assert not memory.snapshot(db, 102, p)["items"]
+
+
+def test_automatic_portrait_model_only_selects_source_text(
+    connect, monkeypatch, overview_rows
+):
+    p = store.Preferences(external=True, long_memory=True, watch="BTC")
+    with connect() as db:
+        store.save(db, 101, p)
+        store.put_cache(db, "market", overview_rows)
+    calls = []
+    monkeypatch.setenv("OPENAI_API_KEY", "offline-test")
+
+    def reply(url, **kw):
+        body = kw["json"]
+        packet = json.loads(body["input"])
+        calls.append(packet)
+        text = "Учитываю это при разборе."
+        if "candidate_clauses" in packet:
+            assert body["text"]["format"]["type"] == "json_object"
+            assert packet.get("response_format") == "json"
+            text = json.dumps(
+                dict(
+                    answer=text,
+                    selections=[
+                        dict(index=0, kind="habit", text="invented"),
+                        dict(index=0, kind="goal"),
+                        dict(index=-1, kind="goal"),
+                        dict(index=15, kind="mistake"),
+                        dict(index=True, kind="goal"),
+                    ],
+                )
+            )
+        return SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: dict(
+                status="completed",
+                output=[
+                    dict(type="message", content=[dict(type="output_text", text=text)])
+                ],
+            ),
+        )
+
+    monkeypatch.setattr(dialogue.requests, "post", reply)
+    quote = "У меня в торговле заведено проверять объем перед входом"
+    result = memory_ask(connect, quote + ". Что с рынком?")
+    assert len(calls) == 1 and calls[0]["candidate_clauses"] == [quote]
+    assert "Учитываю" in result and "Добавил" in result and "invented" not in result
+    with connect() as db:
+        assert [x["body"] for x in memory.snapshot(db, 101, p)["items"]] == [quote]
+        store.clear(db, 101)
+    memory_ask(connect, "Обзор рынка")
+    sent = calls[-1]
+    assert sent["long_term"]["user_statements"] == [dict(type="habit", text=quote)]
+    assert not sent["past"] and quote not in sent["verified"]
+
+
+def test_portrait_capacity_and_empty_history(connect):
+    p = store.Preferences(long_memory=True, account=True)
+    with connect() as db:
+        fixture_view(db)
+        store.save(db, 101, p)
+        db.execute(
+            "UPDATE advisor_accounts SET history_at=now(),history_from=now()-interval '32 days'"
+        )
+        statements = [
+            portrait.Candidate(f"Мне сложно соблюдать риск {i}", "mistake")
+            for i in range(25)
+        ]
+        assert len(memory.save_extracted(db, 101, statements)) == 15
+        assert not memory.save_extracted(db, 101, statements)
+    assert "Запомнил" in memory_ask(connect, "Запомни, я обычно торгую вечером")
+    response = memory_ask(connect, "Покажи портрет")
+    assert "нет закрытых позиций" in response and "Все записи доступны" in response
+    with connect() as db:
+        db.execute("UPDATE advisor_accounts SET history_error=true")
+    assert "неполная" in memory_ask(connect, "Портрет трейдера")
+
+
+def test_portrait_cannot_restore_after_deletion_or_disabled_memory(connect):
+    q = "Мне сложно удерживать прибыльные сделки."
+    with connect() as db:
+        store.save(db, 101, store.Preferences())
+    memory_ask(connect, q)
+    with connect() as db:
+        assert not db.execute("SELECT 1 FROM advisor_memories").fetchone()
+        p = store.Preferences(long_memory=True)
+        store.save(db, 101, p)
+        store.enqueue(db, 101, q, "queued", "telegram")
+        memory.erase(db, 101)
+        job = store.claim(db)
+    dialogue.respond(connect, job)
+    with connect() as db:
+        assert not memory.snapshot(db, 101, p)["items"]
+        store.enqueue(db, 101, q, "other", "web")
+        job = store.claim(db)
+        store.clear(db, 101)
+    dialogue.respond(connect, job)
+    with connect() as db:
+        assert not memory.snapshot(db, 101, p)["items"]
 
 
 def test_signal_owner_and_profile(connect):

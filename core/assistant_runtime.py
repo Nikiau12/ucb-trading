@@ -15,7 +15,7 @@ from aiogram.types import InlineKeyboardButton as Button
 from aiogram.types import InlineKeyboardMarkup
 from psycopg_pool import ConnectionPool
 
-from miniapp.advisor import alerts, broker, dialogue, feeds, market, store
+from miniapp.advisor import alerts, broker, dialogue, feeds, market, memory, store
 
 from .assistant import connect, in_db
 
@@ -30,6 +30,10 @@ def maintain():
             {"openai": dialogue.models(), "newsapi": bool(os.getenv("NEWSAPI_AI_KEY"))},
         )
         store.purge(db)
+        try:
+            memory.review_pending(db)
+        except Exception as exc:
+            log.warning("portrait review deferred: %s", type(exc).__name__)
         return bool(db.execute("SELECT 1 FROM advisor_profiles LIMIT 1").fetchone())
 
 
