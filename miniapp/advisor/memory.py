@@ -213,7 +213,7 @@ def review_pending(db):
             """SELECT question FROM advisor_turns WHERE uid=%s AND id>%s
             AND finished_at IS NOT NULL AND created_at>now()-interval '30 days' AND created_at<=%s
             AND origin IN ('web','telegram','voice') AND COALESCE(split_part(kind,'|',1),'')
-            NOT IN ('memory','remember','manage','recall','portrait')
+            NOT IN ('memory','remember','manage','recall','portrait','out_of_scope')
             ORDER BY id DESC LIMIT 2400""",
             (uid, boundary, activated),
         )
