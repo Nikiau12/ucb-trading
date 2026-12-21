@@ -39,14 +39,17 @@ def intent(q):
         return "manage"
     if re.match(r"^(?:запомни|запиши в память|remember)\b", text, re.I):
         return "remember"
-    if re.fullmatch(r"(?:покажи )?портрет[.?!]*", text, re.I) or re.search(
+    routing = portrait.routing_text(text).strip(" ,")
+    if re.fullmatch(r"(?:покажи )?портрет[.?!]*", routing, re.I) or re.search(
         r"\b(?:мой (?:торговый )?портрет|портрет трейдера|мой профиль трейдера|"
         r"составь (?:мой )?портрет|что ты (?:помнишь|знаешь) обо мне|"
         r"что ты обо мне (?:помнишь|знаешь)|покажи (?:мою )?(?:долгосрочную )?память)\b",
-        text,
+        routing,
         re.I,
     ):
         return "portrait"
+    if routing != text.lower().replace("ё", "е").strip(" ,"):
+        return None
     if (
         re.search(
             r"\b(?:привычк\w*|повторяющиеся ошибки|ошибки (?:я )?повторя\w*|мои частые ошибки|памят[ьи])\b",

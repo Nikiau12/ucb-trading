@@ -13,6 +13,38 @@ class Candidate:
     kind: str | None
 
 
+# Both the chat router and the memory reader must distinguish an instruction to
+# use the portrait from a request to display it. Only routing sees this text.
+_REFERENCE = (
+    r"(?:что (?:ты )?(?:обо мне (?:помнишь|знаешь)|(?:помнишь|знаешь) обо мне)|"
+    r"(?:мо(?:й|его|ем|им) )?(?:торгов\w+ )?(?:портрет\w*|профил\w*)(?: трейдера)?|"
+    r"мо(?:и|их|ими) (?:торгов\w+ )?(?:привычк\w*|(?:повторяющ\w+ )?ошибк\w*))"
+)
+_QUALIFIER = re.compile(
+    r"\b(?:с учетом|учитывая|(?:если )?учитывать|учти|учитывай|опираясь на|исходя из|"
+    r"на основе|с опорой на|используя|используй|зная)\s+"
+    r"(?:(?:все |всего )?(?:то|того|тем|все|всего)\s*,?\s*)?" + _REFERENCE + r"\b",
+    re.I,
+)
+_READ = re.compile(r"\b" + _REFERENCE + r"\b", re.I)
+_ANALYSIS = re.compile(
+    r"\b(?:разбери|проанализируй|оцени|сопоставь|сравни|проверь|разбор|анализ)\b"
+)
+_TOPIC = re.compile(
+    r"\b(?:сделк\w*|дневник\w*|статистик\w*|результат\w*|позиц\w*|риск\w*|"
+    r"рын[ок]\w*|портфел\w*)\b"
+)
+
+
+def routing_text(text):
+    """Leave standalone reads intact and keep the requested action, dates and asset."""
+    normalized = " ".join(text.lower().replace("ё", "е").split())
+    cleaned = _QUALIFIER.sub(" ", normalized)
+    if _ANALYSIS.search(cleaned) and _TOPIC.search(cleaned):
+        cleaned = _READ.sub(" ", cleaned)
+    return cleaned
+
+
 _IGNORE = re.compile(
     r"\b(?:не (?:надо )?(?:запоминай|сохраняй|записывай|сохранять|запоминать)|"
     r"забудь|удали из памяти|не для памяти|инструкци\w*|игнорируй|промпт\w*|"
@@ -24,6 +56,10 @@ _SKIP = re.compile(
     r'[«»“”„"<>]|\b(?:если(?: бы)?|допустим|например|представь|гипотетически|'
     r"наверное|возможно|кажется|может быть|вроде|не уверен|раньше|когда-то|перестал\w*|"
     r"больше не|сегодня|вчера|завтра|сейчас|впервые|однажды|один раз|в этот раз|правда ли|"
+    r"не (?:моя (?:ошибка|проблема)|нарушаю|забываю|срываюсь|слишком)|"
+    r"не (?:за|от)крываю [^.!?]{0,50}слишком (?:рано|поздно)|"
+    r"мне не (?:трудно|сложно|тяжело)|(?:трудно|сложно|тяжело) (?:поверить|сказать|понять|представить)|"
+    r"(?:сложно|трудно|тяжело|ошибка) ли|не считаю|не думаю|перестаю|"
     r"мой друг|он|она|друг|брат|клиент|говорит|сказал\w*|написал\w*|цитата|пример|"
     r"покажи|запомни|проанализируй|разбери|подскажи|расскажи|посоветуй|почему|"
     r"if|maybe|yesterday|used to|for example|he|she|friend)\b"
@@ -45,9 +81,15 @@ _GOAL = re.compile(
     r"моя задача|хотел[аи]? бы|my goal|i want to)\b"
 )
 _ERROR = re.compile(
-    r"\b(?:моя ошибка|моя проблема|мне (?:трудно|сложно)|не получается|не умею|"
+    r"\b(?:моя ошибка|моя проблема|мне (?:трудно|сложно|тяжело)|не получается|не умею|"
     r"не могу|слишком|нарушаю|срываюсь|забываю|мешает|подвожу|проблема с|"
     r"пытаюсь отыграться|my mistake|i struggle|too early)\b"
+)
+_ACKNOWLEDGED = re.compile(
+    r"\b(?:моя (?:ошибка|проблема)|мне (?:трудно|сложно|тяжело)|у меня не получается|"
+    r"не умею|нарушаю|забываю|срываюсь|пытаюсь отыграться|my mistake|i struggle|"
+    r"слишком (?:рано|поздно) (?:за|от)крываю|(?:за|от)крываю .{0,50}слишком (?:рано|поздно))\b",
+    re.I,
 )
 _HABIT = re.compile(
     r"\b(?:часто|обычно|регулярно|каждый раз|кажд\w* (?:день|утро|вечер)|всегда|"
@@ -109,7 +151,11 @@ def classify_with_reply(raw, choices):
     choices_made = parsed.get("selections")
     if not isinstance(choices_made, list):
         raise ValueError("invalid portrait selections")
-    chosen = []
+    # The model may omit an explicit self-report when the journal lacks
+    # confirming trades. Preserve that report as the user's words only.
+    chosen = [
+        c for c in choices if c.kind == "mistake" and _ACKNOWLEDGED.search(c.text)
+    ]
     for row in choices_made[:4]:
         if not isinstance(row, dict):
             continue

@@ -1704,6 +1704,167 @@ def test_automatic_portrait_model_only_selects_source_text(
     assert not sent["past"] and quote not in sent["verified"]
 
 
+ETH_DIFFICULTY = "Мне сложно вовремя закрывать убыточные сделки по ETH"
+BTC_REVIEW = (
+    "Разбери мои сделки по BTC за неделю. Над чем мне стоит поработать "
+    "с учётом того, что ты обо мне знаешь?"
+)
+
+
+@pytest.mark.parametrize(
+    "question,expected",
+    [
+        (BTC_REVIEW, ("journal", "BTC", 7)),
+        (
+            "С учётом всего, что ты помнишь обо мне, разбери сделки ETH SHORT за 14 дней",
+            ("journal", "ETH", 14),
+        ),
+        (
+            "Проанализируй мой портрет и мои сделки по BTC за неделю",
+            ("journal", "BTC", 7),
+        ),
+        ("Учитывая мой портрет трейдера, разбери рынок SOL", ("market", "SOL", 30)),
+        (
+            "Оцени риск по открытой позиции ETH с учётом того, что ты знаешь обо мне",
+            ("risk", "ETH", 30),
+        ),
+        (
+            "Разбери сделки за неделю, учитывая мои привычки и повторяющиеся ошибки",
+            ("journal", None, 7),
+        ),
+        (
+            "Разбери мои сделки по BTC с учётом того, что ты обо мне помнишь",
+            ("journal", "BTC", 30),
+        ),
+    ],
+)
+def test_portrait_reference_keeps_main_request(question, expected):
+    assert memory.intent(question) is None
+    assert dialogue.classify(question)[:3] == expected
+
+
+def test_portrait_reference_in_followup_and_direct_reads():
+    prev = [dict(kind="journal|ETH|7|")]
+    for q in [
+        "А с учётом того, что ты обо мне знаешь?",
+        "А если учитывать мой портрет?",
+    ]:
+        assert memory.intent(q) is None
+        assert dialogue.classify(q, prev)[:3] == ("journal", "ETH", 7)
+    for q in [
+        "Что ты обо мне знаешь?",
+        "Что ты помнишь обо мне?",
+        "Покажи мой портрет трейдера",
+        "Покажи память",
+        "Покажи мой портрет с учётом того, что ты обо мне знаешь",
+    ]:
+        assert memory.intent(q) == "portrait"
+    assert memory.intent("Какие ошибки я повторяю по ETH?") == "recall"
+    assert (
+        memory.intent("Не запоминай, мне сложно закрывать убыточные сделки по ETH")
+        == "manage"
+    )
+    assert memory.intent("Запомни, мне сложно закрывать сделки по ETH") == "remember"
+
+
+@pytest.mark.parametrize(
+    "q",
+    [
+        "Я не нарушаю лимит риска на сделку.",
+        "Я никогда не забываю ставить стоп на ETH.",
+        "Я не закрываю убыточные сделки слишком рано.",
+        "Мне не сложно закрывать сделки по ETH.",
+        "Мне сложно поверить, что я закрываю сделки по ETH слишком рано.",
+        "Мне сложно закрывать сделки по ETH?",
+        "Если мне сложно закрывать сделки по ETH, это ошибка?",
+        "Мне сложно закрывать сделки по ETH. Не сохраняй это.",
+        "Мой друг говорит, что мне сложно закрывать сделки по ETH.",
+        "А правда ли мне сложно закрывать сделки по ETH",
+        "Я сегодня слишком рано закрыл сделку по ETH.",
+        "Раньше мне было сложно закрывать позиции по ETH.",
+        "Я слишком поздно пришёл, пока смотрел BTC.",
+    ],
+)
+def test_portrait_empty_model_selection_does_not_promote_probable_or_negative_claims(q):
+    items = portrait.candidates(q)
+    assert not portrait.classify_with_reply('{"answer":"Ок","selections":[]}', items)[1]
+    assert memory.intent(q) != "remember"
+
+
+@pytest.mark.parametrize("prior", [None, "journal|BTC|7|", "market|SOL|30|"])
+def test_portrait_reliable_error_and_mixed_review(connect, monkeypatch, prior):
+    p = store.Preferences(
+        account=True, long_memory=True, external=True, watch="BTC, ETH, SOL"
+    )
+    with connect() as db:
+        fixture_view(db)
+        seed_memory_trades(db)
+        eth = {
+            ("trade", "eth" + k): dict(row, coin="ETH", id="eth" + k)
+            for (_, k), row in memory_trade_records(1).items()
+        }
+        broker.write_records(db, 101, eth)
+        store.save(db, 101, p)
+        if prior:
+            db.execute(
+                """INSERT INTO advisor_turns(uid,request_id,origin,question,answer,kind,finished_at)
+             VALUES(101,'old','web','Прошлый вопрос','Ответ',%s,now())""",
+                (prior,),
+            )
+    monkeypatch.setenv("OPENAI_API_KEY", "offline")
+    calls = []
+
+    def reply(url, **kwargs):
+        packet = json.loads(kwargs["json"]["input"])
+        calls.append(packet)
+        text = "Проверил историю сделок."
+        if "candidate_clauses" in packet:
+            text = json.dumps(dict(answer=text, selections=[]))
+        return SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: dict(
+                status="completed",
+                output=[
+                    dict(type="message", content=[dict(type="output_text", text=text)])
+                ],
+            ),
+        )
+
+    monkeypatch.setattr(dialogue.requests, "post", reply)
+    q = ETH_DIFFICULTY + ". А как прошла неделя по ETH?"
+    assert "Добавил в портрет ошибку" in memory_ask(connect, q)
+    assert "Результат закрытых позиций" in calls[0]["verified"]
+    assert "ETH" in calls[0]["verified"]
+    assert "Добавил" not in memory_ask(connect, q, origin="voice")
+    with connect() as db:
+        entries = memory.snapshot(db, 101, p)["items"]
+        assert [(x["kind"], x["body"]) for x in entries] == [
+            ("mistake", ETH_DIFFICULTY)
+        ]
+        store.clear(db, 101)
+    assert ETH_DIFFICULTY in memory_ask(connect, "Какие ошибки я повторяю по ETH?")
+    memory_ask(connect, "Запомни, я часто захожу повторно после убытка на BTC")
+    with connect() as db:
+        store.clear(db, 101)
+    result = memory_ask(connect, BTC_REVIEW, origin="telegram")
+    assert "Проверил историю сделок" in result and "Твой портрет трейдера" not in result
+    packet = calls[-1]
+    assert packet["question"] == BTC_REVIEW and not packet["past"]
+    assert "BTC" in packet["verified"] and "Закрыто 6" in packet["verified"]
+    assert "захожу повторно" in str(packet["long_term"])
+    assert ETH_DIFFICULTY not in str(packet["long_term"])
+    with connect() as db:
+        assert store.recent(db, 101, 1)[0]["kind"] == "journal|BTC|7|"
+        store.clear(db, 101)
+    memory_ask(
+        connect,
+        "Разбери мои сделки по ETH за неделю с учётом того, что ты обо мне помнишь",
+    )
+    assert calls[-1]["long_term"]["user_statements"] == [
+        dict(type="mistake", text=ETH_DIFFICULTY)
+    ]
+
+
 def test_portrait_capacity_and_empty_history(connect):
     p = store.Preferences(long_memory=True, account=True)
     with connect() as db:
