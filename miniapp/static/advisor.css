@@ -10,18 +10,14 @@
 .ucb-assist .ua-top{margin:8px 0 18px}
 .ucb-assist .ua-tag{font:600 10px var(--sans);text-transform:uppercase;letter-spacing:.15em;color:var(--blue);margin-bottom:6px}
 .ucb-assist .ua-sub{font-size:12px;line-height:1.55;color:var(--muted);margin:5px 0}
-.ucb-assist .ua-box,.ucb-assist .ua-ask,.ucb-assist .ua-form{padding:18px;border-radius:19px;border:1px solid var(--line);background:var(--panel);margin-bottom:12px}
-.ucb-assist .ua-ask{background:linear-gradient(132deg,var(--blue-soft),var(--panel) 78%);border-color:var(--line-strong)}
+#diary .ua-box{padding:18px;border-radius:19px;border:1px solid var(--line);background:var(--panel);margin-bottom:12px}
 .ucb-assist .ua-actions{display:flex;flex-wrap:wrap;gap:7px;margin:13px 0 0}
 .ucb-assist button,.ua-open{display:inline-flex;align-items:center;justify-content:center;gap:6px;border-radius:12px;min-height:43px;padding:8px 12px;background:var(--panel-2);color:var(--text);font:550 13px var(--sans);border:1px solid var(--line-strong)}
 .ucb-assist .ua-go{background:var(--blue);color:var(--bg);font-weight:650;border:0}
 .ucb-assist .ua-danger{color:var(--red)}
 .ucb-assist .ua-good{color:var(--green)}
 .ucb-assist button:disabled{opacity:.45}
-.ucb-assist input:not([type=checkbox]),.ucb-assist select,.ucb-assist textarea{border:1px solid var(--line-strong);border-radius:11px;background:var(--bg);color:var(--text);font:400 16px/1.4 var(--sans);padding:11px;width:100%;min-width:0;display:block;margin-top:6px}
-.ucb-assist .ua-compose{display:flex;gap:8px;align-items:stretch;margin-top:14px}
-.ucb-assist .ua-compose textarea{margin:0;height:66px;resize:vertical;flex:1}
-.ucb-assist .ua-compose button{font-size:22px;min-width:50px}
+.ucb-assist input:not([type=checkbox],[type=radio]),.ucb-assist select,.ucb-assist textarea{border:1px solid var(--line-strong);border-radius:11px;background:var(--bg);color:var(--text);font:400 16px/1.4 var(--sans);padding:11px;width:100%;min-width:0;display:block;margin-top:6px}
 .ucb-assist .ua-row{padding:11px 0;font-size:14px;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}
 .ucb-assist .ua-row:last-child{border-bottom:none}
 .ucb-assist .ua-row b{font-weight:600;text-align:right}
@@ -45,4 +41,82 @@
 .ua-open{width:100%;margin:10px auto 14px;color:var(--blue)}
 .ucb-assist .ua-symbol{display:block;width:100%;padding:11px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--text);font:inherit}
 .ucb-assist svg{display:block;width:100%;margin:10px 0}
-@media(max-width:380px){.ucb-assist .ua-box,.ucb-assist .ua-ask,.ucb-assist .ua-form{padding:13px}.ucb-assist h1{font-size:22px}.ucb-assist .ua-top{flex-wrap:wrap}}
+@media(max-width:380px){#diary .ua-box{padding:13px}.ucb-assist h1{font-size:22px}.ucb-assist .ua-top{flex-wrap:wrap}}
+
+/* A single safe inset for the full assistant, including its settings. */
+#advisor{
+  --edge:12px;
+  width:100%;max-width:none;
+  padding-left:max(var(--edge),env(safe-area-inset-left,0px));
+  padding-right:max(var(--edge),env(safe-area-inset-right,0px));
+}
+#advisor .ua-top{margin:5px 0 22px}
+#advisor .ua-tag{margin-bottom:3px}
+#advisor h2{font-size:18px}
+#advisor .ua-sub{font-size:13px;line-height:1.45;margin:6px 0}
+#advisor .ua-box,#advisor .ua-section{border-top:1px solid var(--line);margin:22px 0 0;padding-top:19px}
+#advisor .ua-box-link{padding:10px 0}
+#advisor .ua-box-link+.ua-box-link{border-top:1px solid var(--line)}
+#advisor .ua-box-link a{font-size:15px}
+#advisor .ua-quote{font-size:15px}
+#advisor details{margin-top:0;padding:0}
+#advisor .ua-box>details:first-of-type{margin-top:14px}
+#advisor summary{list-style:none;display:flex;align-items:center;gap:9px;min-height:52px;font-size:15px}
+#advisor summary::-webkit-details-marker{display:none}
+#advisor summary::after{content:"";width:7px;height:7px;flex:none;border:solid var(--muted);border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin:-3px 4px 0 auto}
+#advisor details[open]>summary::after{transform:rotate(225deg);margin-top:4px}
+#advisor .ua-market{font-variant-numeric:tabular-nums;font-size:14px}
+#advisor .ua-market b{min-width:33px}
+#advisor .ua-market::after{margin-left:3px}
+#advisor .ua-regimes{font-weight:400;color:var(--muted);font-size:13px;flex:1;min-width:0}
+#advisor .coin-dot{width:26px;height:26px}
+#advisor .ua-compose{position:relative;margin-top:14px}
+#advisor .ua-compose textarea{height:74px;padding:13px 60px 12px 12px;resize:vertical;min-height:64px}
+#advisor .ua-compose button{position:absolute;bottom:9px;right:9px;min-width:44px;height:44px;border-radius:50%;font-size:22px}
+#advisor .ua-prompts{margin-top:10px;gap:7px}
+#advisor .ua-prompts button{font-size:13px;padding:7px 10px;min-height:40px;background:transparent;border-radius:22px}
+#advisor .ua-ask>.ua-actions:not(.ua-prompts) button,#advisor .ua-form button[type=submit]{width:100%;min-height:48px;font-size:15px}
+#advisor .ua-form{margin:0}
+#advisor .ua-form label,#advisor legend{font-size:15px;font-weight:560;margin:0 0 17px}
+#advisor .ua-form input:not([type=radio],[type=checkbox]),#advisor select,#advisor textarea{background:var(--panel);margin-top:7px;border:1px solid var(--line);padding:12px}
+#advisor textarea::placeholder{color:var(--muted);opacity:1}
+#advisor .ua-form textarea{resize:vertical;min-height:86px}
+#advisor .ua-form :is(input,textarea,select):disabled{opacity:.5}
+#advisor :is(button,input,summary,select,textarea):focus-visible,#advisor .ua-choice input:focus-visible+.ua-option{outline:2px solid var(--blue);outline-offset:2px}
+#advisor .ua-profile{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 10px}
+#advisor .ua-profile label{min-width:0}
+#advisor .ua-profile select{text-overflow:ellipsis;padding-inline:9px}
+#advisor .ua-choice{min-width:0;margin:0 0 17px;border:0;padding:0}
+#advisor legend{margin-bottom:8px;padding:0}
+#advisor .ua-coins,#advisor .ua-style{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+#advisor .ua-choice label{position:relative;display:block;margin:0;cursor:pointer;min-width:0}
+#advisor .ua-choice input{position:absolute;inset:0;opacity:0;width:100%;height:100%;margin:0;cursor:pointer}
+#advisor .ua-option{display:flex;align-items:center;justify-content:center;gap:7px;min-height:52px;border:1px solid var(--line-strong);border-radius:13px;background:var(--panel);font-size:15px;line-height:1.2}
+#advisor .ua-option .coin-dot{pointer-events:none}
+#advisor .ua-coins input:checked+.ua-option{border-color:var(--blue);background:var(--blue-soft)}
+#advisor .ua-tick{display:grid;place-content:center;border:1px solid #687891;border-radius:50%;width:16px;height:16px}
+#advisor input:checked+.ua-option .ua-tick{background:var(--blue);border-color:var(--blue)}
+#advisor input:checked+.ua-option .ua-tick::after{content:"";width:7px;height:4px;border:solid var(--bg);border-width:0 0 2px 2px;transform:translateY(-1px) rotate(-45deg)}
+#advisor .ua-style{grid-template-columns:repeat(2,minmax(0,1fr));padding:4px;gap:4px;background:var(--panel);border-radius:14px}
+#advisor .ua-style .ua-option{min-height:44px;background:transparent;border:0;border-radius:10px;color:var(--muted)}
+#advisor .ua-style input:checked+.ua-option{background:var(--blue);color:var(--bg);font-weight:650}
+#advisor .ua-reset{background:transparent;color:var(--blue);padding:0;border:0}
+#advisor .ua-form .ua-toggle{flex-direction:row-reverse;justify-content:space-between;font-weight:450;margin:10px 0 0;cursor:pointer;line-height:1.4}
+#advisor .ua-toggle input{appearance:none;-webkit-appearance:none;display:flex;width:44px;height:26px;padding:3px;margin:0;border:0;border-radius:18px;background:#3d485c;cursor:pointer}
+#advisor .ua-toggle input:checked{background:var(--blue)}
+#advisor .ua-toggle input::before{content:"";width:20px;height:20px;border-radius:50%;background:white;box-shadow:0 1px 4px #0003}
+#advisor .ua-toggle input:checked::before{transform:translateX(18px)}
+#advisor .ua-toggle:has(input:disabled){color:var(--muted)}
+#advisor .ua-form .ua-sub+label:not(.ua-toggle),#advisor .ua-form .ua-sub+details{margin-top:16px}
+#advisor .ua-form details:last-of-type{border-bottom:1px solid var(--line)}
+#advisor .ua-form>.ua-actions{margin:22px 0 12px}
+#advisor :is(input,textarea,select,button,summary){scroll-margin-block:94px calc(126px + var(--safe-bottom))}
+@media(max-width:370px){
+  #advisor{--edge:10px}
+  #advisor .ua-coins{gap:5px}
+  #advisor .ua-coins .ua-option{font-size:14px;gap:5px}
+  #advisor .coin-dot{width:22px;height:22px}
+  #advisor .ua-market{gap:6px;font-size:13px}
+  #advisor .ua-regimes{font-size:12px}
+  #advisor .ua-profile{grid-template-columns:1fr}
+}
