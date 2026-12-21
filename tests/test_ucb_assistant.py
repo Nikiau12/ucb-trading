@@ -644,6 +644,137 @@ def test_followup_about_preferences_keeps_analysis_scope(kind):
     assert dialogue.classify("А какая у меня цель?", prev)[0] == "profile"
 
 
+@pytest.fixture
+def overview_rows():
+    now = int(time.time())
+    return {
+        coin: dict(
+            at=now,
+            daily="D",
+            h4="R",
+            price=100 + i,
+            change=0,
+            k2="R",
+            k3="R",
+            adx=10,
+            low=90,
+            high=110,
+            atr=2,
+        )
+        for i, coin in enumerate(("SUI", "SOL", "DOT", "BTC", "ETH"))
+    }
+
+
+def test_overview_filters_before_personalization_and_preserves_explicit_coin(
+    overview_rows,
+):
+    d = dict(market=overview_rows)
+    p = store.Preferences(watch="BTC, ETH, SOL", trading="среднесрочная")
+    for text in (dialogue.market_text(d, p), dialogue.evidence("market", d, p, None)):
+        assert text.index("BTC") < text.index("ETH") < text.index("SOL")
+        assert "SUI" not in text and "DOT" not in text
+    direct = dialogue.evidence("market", d, p, "DOT", "Рынок DOT")
+    assert "DOT" in direct and "BTC" not in direct
+    assert set(d["market"]) == set(market.COINS)
+    unfiltered = dialogue.market_text(d, store.Preferences())
+    assert all(symbol in unfiltered for symbol in market.COINS)
+
+
+def test_overview_handles_legacy_selection_and_missing_data(overview_rows):
+    p = store.Preferences(watch="ethereum; BTC-USDT, eth Солана sol/usdt")
+    rows = {k: v for k, v in overview_rows.items() if k != "SOL"}
+    text = dialogue.market_text(dict(market=rows), p)
+    assert text.count("ETH · закрытие") == text.count("BTC · закрытие") == 1
+    assert text.index("ETH") < text.index("BTC")
+    assert "DOT" not in text and "SUI" not in text and "SOL · закрытие" not in text
+    for watch in ("SOL", "unknown"):
+        p = store.Preferences(watch=watch)
+        empty = dialogue.market_text(dict(market=rows), p)
+        assert "свечей" in empty and "закрытие 4ч" not in empty
+
+
+def test_overview_excludes_unselected_news_but_leaves_news_feed(overview_rows):
+    now = int(time.time())
+    news = [
+        dict(
+            scheduled=False,
+            date_only=False,
+            time=now,
+            source="test",
+            title=title,
+            url="https://example.org/",
+            coins=coins,
+        )
+        for title, coins in [
+            ("DOT", ["DOT"]),
+            ("BTC + SUI", ["BTC", "SUI"]),
+            ("BTC", ["BTC"]),
+            ("Инфляция", []),
+        ]
+    ]
+    d = dict(market=overview_rows, now=now, news=news, feed_errors=[])
+    p = store.Preferences(watch="BTC")
+    answer = dialogue.evidence("market", d, p, None, "Почему падает рынок?")
+    assert "DOT" not in answer and "SUI" not in answer
+    assert "test · BTC" in answer and "Инфляция" in answer
+    assert "DOT" in dialogue.evidence("news", d, p, None)
+
+
+def test_new_market_overview_resets_prior_coin_only_for_general_request():
+    prev = [dict(kind="market|DOT|30|")]
+    for q in ("А теперь обзор рынка", "А что на рынке?", "Обзор моих монет"):
+        assert dialogue.classify(q, prev)[:2] == ("market", None)
+    assert dialogue.classify("А почему?", prev)[:2] == ("market", "DOT")
+    assert dialogue.classify("А что по SOL?", prev)[:2] == ("market", "SOL")
+    assert dialogue.classify("Мои сделки", prev)[0] == "journal"
+
+
+def test_overview_uses_latest_selection_across_channels(
+    connect, monkeypatch, overview_rows
+):
+    calls = []
+    monkeypatch.setenv("OPENAI_API_KEY", "offline-test")
+
+    def reply(url, **kw):
+        calls.append(json.loads(kw["json"]["input"]))
+        comment = "Polkadot растёт." if len(calls) == 3 else "Тренд не подтверждён."
+        return SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: dict(
+                status="completed",
+                output=[
+                    dict(
+                        type="message", content=[dict(type="output_text", text=comment)]
+                    )
+                ],
+            ),
+        )
+
+    monkeypatch.setattr(dialogue.requests, "post", reply)
+    with connect() as db:
+        store.put_cache(db, "market", overview_rows)
+
+    def ask(watch, q, origin):
+        with connect() as db:
+            store.save(db, 42, store.Preferences(watch=watch, external=True))
+            store.enqueue(db, 42, q, str(uuid4()), origin)
+            job = store.claim(db)
+        dialogue.respond(connect, job)
+        with connect() as db:
+            return store.recent(db, 42, 1)[0]["answer"]
+
+    assert "DOT" in ask("BTC", "Рынок DOT", "web")
+    assert "BTC" in ask("BTC", "А теперь обзор рынка", "telegram")
+    assert "DOT" not in json.dumps(calls[1]) and "SUI" not in calls[1]["verified"]
+    changed = ask("ETH", "Общий обзор рынка", "web")
+    assert "ETH" in changed and "Polkadot" not in changed and "BTC" not in changed
+    assert "BTC" not in json.dumps(calls[2])
+    with connect() as db:
+        store.put_cache(db, "market", {"BTC": overview_rows["BTC"]})
+    assert "свечей" in ask("ETH", "Рынок", "telegram")
+    assert len(calls) == 3
+
+
 def test_personal_market_focus_uses_only_requested_timeframes_and_coin():
     rows = {
         "BTC": dict(daily="D", h4="R", intraday=dict(m15="U", h1="U")),
