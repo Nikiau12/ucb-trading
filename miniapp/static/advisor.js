@@ -74,6 +74,7 @@ window.ucbAdvisor=(()=>{
     return {group,inputs,read:()=>inputs.filter(n=>n.checked).map(n=>n.value)};
   }
   function settings(root,d){
+    leaveChat();
     root.replaceChildren();
     window.scrollTo(0,0);
     header(root,'Настройки','UCB AI','Назад',()=>open('assistant'));
@@ -176,7 +177,7 @@ window.ucbAdvisor=(()=>{
           destroy.replaceChildren();
           el(destroy,'span','','Подтверди удаление. Отменить его нельзя.');
           action(destroy,'Подтвердить',async()=>{
-            try{await request(path,{method:'DELETE'});await open('assistant')}catch{error.textContent='Не удалось удалить данные.'}
+            try{await request(path,{method:'DELETE'});draft='';await open('assistant')}catch{error.textContent='Не удалось удалить данные.'}
           },'ua-danger');
           action(destroy,'Отмена',()=>settings(root,d));
         },'ua-danger');
@@ -313,113 +314,156 @@ window.ucbAdvisor=(()=>{
     hydrateCoinIcons(list);
   }
 
+  let unmountChat;
+  function leaveChat(){
+    unmountChat?.();
+    unmountChat=null;
+  }
+
   function conversation(root,d){
-    const p=d.settings||{};
-    const provider=p.external&&d.capabilities.openai;
-    const favorites=watchlist(p.watch).filter(c=>Object.hasOwn(coins,c));
-    header(root,'Ассистент','UCB AI','Настройки',()=>settings(root,d));
-    const dialog=el(root,'div');
-    const ask=el(root,'div','ua-ask');
-    el(ask,'h2','',d.settings?'Что разберём?':'Твой рынок и сделки');
-    if(!d.settings)sub(ask,'Выбери монеты и формат ответов. Подключить биржу можно позже.');
-    else if(provider)sub(ask,p.voice?'Голосовые можно отправить в Telegram.':'Голосовые сообщения можно включить в настройках.');
-    else sub(ask,d.capabilities.openai
-      ?'Доступны локальные отчёты. Для свободного диалога разреши передачу данных в настройках UCB AI.'
-      :'Сейчас доступны только локальные расчёты и отчёты.');
     if(!d.settings){
-      action(el(ask,'div','ua-actions'),'Включить ассистента',()=>settings(root,d),'ua-go');
-    }else{
-      function turn(q,a){
-        el(dialog,'div','ua-question',q);
-        el(dialog,'div','ua-tag','UCB AI');
-        return el(dialog,'div','ua-quote',a||'Готовлю ответ…');
-      }
-      const past=d.turns.filter(t=>t.answer);
-      if(past.length>1){
-        const old=details(dialog,'Предыдущие сообщения · '+(past.length-1));
-        for(const x of past.slice(0,-1)){
-          el(old,'div','ua-question',x.question);el(old,'div','ua-quote',x.answer);
-        }
-      }
-      if(past.length)turn(past.at(-1).question,past.at(-1).answer);
-      const form=el(ask,'form','ua-compose');
-      const first=favorites[0]||'BTC';
-      const text=el(form,'textarea');text.maxLength=2000;text.placeholder='Например, что с '+first+'?';text.setAttribute('aria-label','Вопрос ассистенту');
-      const send=el(form,'button','ua-go','↑');send.type='submit';send.setAttribute('aria-label','Отправить');
-      const prompts=el(ask,'div','ua-actions ua-prompts');
-      if(draft){text.value=draft;draft='';requestAnimationFrame(()=>text.scrollIntoView({block:'center'}))}
-      if(!d.online){send.disabled=true;sub(ask,'Связь с ботом восстанавливается. Обнови страницу позже.')}
-      async function submit(q){
-        if(!q||send.disabled)return;
-        text.value='';send.disabled=true;
-        const generation=version;
-        const out=turn(q);out.setAttribute('aria-live','polite');out.scrollIntoView({block:'center'});
-        try{
-          const t=await request('/ask',{method:'POST',body:JSON.stringify({text:q,request_id:crypto.randomUUID()})});
-          for(let i=0;i<45&&generation===version;i++){
-            await new Promise(ok=>setTimeout(ok,1450));
-            const result=await request('/answer/'+t.id);
-            if(result.answer){
-              out.textContent=result.answer;
-              return;
-            }
-          }
-          out.textContent='Запрос ещё обрабатывается. Открой вкладку позже.';
-        }catch{out.textContent='Не удалось принять вопрос. Проверь лимит и подключение. Не отправляй ключи.'}
-        finally{send.disabled=!d.online}
-      }
-      form.onsubmit=e=>{e.preventDefault();submit(text.value.trim())};
-      for(const q of ['Рынок '+first,'Мой риск','Сделки за неделю','Новости','Без повторных входов 12 ч'])action(prompts,q,()=>submit(q));
+      header(root,'Ассистент','UCB AI','Настройки',()=>settings(root,d));
+      const start=el(root,'div','ua-ask');
+      el(start,'h2','','Твой рынок и сделки');
+      sub(start,'Выбери монеты и формат ответов. Подключить биржу можно позже.');
+      action(el(start,'div','ua-actions'),'Включить ассистента',()=>settings(root,d),'ua-go');
+      return;
     }
-    const m=box(root,'Состояние рынка');
-    sub(m,'День и 4 часа · последняя закрытая свеча BingX');
-    const markets=Object.entries(d.market).sort(([a],[b])=>Number(favorites.includes(b))-Number(favorites.includes(a)));
-    for(const [coin,x] of markets){
-      const a=details(m,'');
-      const line=a.querySelector('summary');line.className='ua-market';
-      coinMark(line,coin);
-      el(line,'b','',coin);
-      el(line,'span','ua-regimes',phases[x.daily]+' / '+phases[x.h4]);
-      el(line,'span',tone(x.change),signed(x.change)+'%');
-      sub(a,date(x.at,p.zone)+' · '+(p.zone||'местное время'));
-      row(a,'Закрытие',num(x.price));row(a,'Изменение за 24 ч',signed(x.change)+'%',tone(x.change));
-      if(x.intraday){
-        row(a,'1 час / 15 минут',phases[x.intraday.h1]+' / '+phases[x.intraday.m15]);
-        row(a,'Закрытие 15 мин',num(x.intraday.price));
-        sub(a,date(x.intraday.at,p.zone)+' · '+(p.zone||'местное время'));
-      }
-      row(a,'№8 · тренд 4ч',phases[x.h4]);row(a,'К2 · эффективность',phases[x.k2]);row(a,'К3 · сила',phases[x.k3]);
-      row(a,'ADX / ATR',num(x.adx)+' / '+num(x.atr)+'%');
-      row(a,'Диапазон 20 свечей',num(x.low)+' – '+num(x.high));
-      if(x.daily!==x.h4)sub(a,'Направления на разных масштабах расходятся.');
+
+    const top=el(root,'div','ua-chat-head');
+    el(top,'h1','','UCB AI');
+    action(top,'Настройки',()=>settings(root,d));
+    const pane=el(root,'div','ua-pane');
+    const dialog=el(pane,'div','ua-history');
+    dialog.setAttribute('role','log');
+    dialog.setAttribute('aria-label','Переписка с UCB AI');
+    dialog.setAttribute('aria-relevant','additions text');
+    const jump=action(pane,'↓',()=>bottom(),'ua-latest');
+    jump.setAttribute('aria-label','К последнему сообщению');
+    jump.hidden=true;
+    const dock=el(root,'div','ua-dock');
+    if(!d.online)sub(dock,'Связь с ботом восстанавливается. Обнови страницу позже.');
+    else if(!d.capabilities.openai||!d.settings.external)sub(dock,d.capabilities.openai
+      ?'Доступны отчёты. Для свободного диалога включи AI в настройках.'
+      :'Сейчас доступны только локальные расчёты и отчёты.');
+    const form=el(dock,'form','ua-compose');
+    const text=el(form,'textarea');
+    text.rows=1;text.maxLength=2000;text.placeholder='Напиши сообщение…';
+    text.setAttribute('aria-label','Вопрос ассистенту');
+    text.value=draft;
+    const send=el(form,'button','ua-go','↑');
+    send.type='submit';send.setAttribute('aria-label','Отправить');
+
+    // The keyboard can resize the visual viewport without resizing the page.
+    const body=document.body, viewport=window.visualViewport;
+    let available=0,follow=true,pending=0;
+    function bottom(){
+      follow=true;dialog.scrollTop=dialog.scrollHeight;jump.hidden=true;
     }
-    hydrateCoinIcons(m);
-    if(!markets.length)sub(m,'Свежие свечи пока недоступны.');
-    const news=box(root,'Календарь и новости');
-    for(const x of d.news){
-      const card=el(news,'div','ua-box-link');
-      const dt=x.date_only?new Date(x.time*1000).toLocaleDateString('ru-RU',{timeZone:'America/New_York'}):date(x.time,p.zone);
-      sub(card,dt+' · '+x.source+(x.official?'':' · сообщение СМИ'));
-      if(x.url.startsWith('https://')){
-        const link=el(card,'a','',x.title);link.href=x.url;link.rel='noopener noreferrer';link.target='_blank';
+    dialog.onscroll=()=>{
+      const remaining=dialog.scrollHeight-dialog.scrollTop-dialog.clientHeight;
+      follow=remaining<40;jump.hidden=follow;
+    };
+    function sync(){
+      send.disabled=!d.online||pending>0||!text.value.trim();
+    }
+    function fit(){
+      text.style.height='auto';
+      text.style.height=text.scrollHeight+'px';
+      if(follow)bottom();
+    }
+    function layout(){
+      const height=Math.round(Math.min(window.innerHeight,viewport?.height||Infinity,tg?.viewportHeight||Infinity));
+      if(document.activeElement!==text)available=height;
+      const keyboard=document.activeElement===text&&height<Math.max(available,window.innerHeight)-85;
+      body.classList.toggle('ua-keyboard',keyboard);
+      body.classList.toggle('ua-compact',height<500);
+      body.style.setProperty('--ua-height',height+'px');
+      body.style.setProperty('--ua-offset',(viewport?.offsetTop||0)+'px');
+      fit();
+    }
+    body.classList.add('ua-in-chat');
+    window.addEventListener('resize',layout);
+    viewport?.addEventListener('resize',layout);
+    viewport?.addEventListener('scroll',layout);
+    tg?.onEvent?.('viewportChanged',layout);
+    text.onfocus=text.onblur=layout;
+    unmountChat=()=>{
+      window.removeEventListener('resize',layout);
+      viewport?.removeEventListener('resize',layout);
+      viewport?.removeEventListener('scroll',layout);
+      tg?.offEvent?.('viewportChanged',layout);
+      text.onfocus=text.onblur=null;
+      body.classList.remove('ua-in-chat','ua-keyboard','ua-compact');
+      body.style.removeProperty('--ua-height');body.style.removeProperty('--ua-offset');
+    };
+
+    function turn(q,a){
+      dialog.querySelector('.ua-empty')?.remove();
+      el(dialog,'div','ua-question',q);
+      el(dialog,'div','ua-tag','UCB AI');
+      return el(dialog,'div','ua-quote',a||'Готовлю ответ…');
+    }
+    async function answer(out,id){
+      for(let i=0;i<45&&out.isConnected;i++){
+        await new Promise(ok=>setTimeout(ok,1450));
+        if(!out.isConnected)return;
+        const result=await request('/answer/'+id);
+        if(result.answer){out.textContent=result.answer;return}
+      }
+      out.textContent='Запрос ещё обрабатывается. Открой вкладку позже.';
+    }
+    async function waitForReply(out,q,id){
+      pending++;sync();
+      try{
+        if(id==null)id=(await request('/ask',{method:'POST',body:JSON.stringify({text:q,request_id:crypto.randomUUID()})})).id;
+        await answer(out,id);
+      }catch{
+        out.textContent=id==null?'Не удалось принять вопрос. Проверь лимит и подключение. Не отправляй ключи.':'Не удалось загрузить ответ. Обнови чат.';
+      }finally{
+        pending--;sync();
+        if(follow&&out.isConnected)bottom();
       }
     }
-    if(!d.news.length)sub(news,'Нет новых материалов по выбранным темам.');
-    if(d.feed_errors.length)sub(news,'Недоступны '+d.feed_errors.join(', '));
+    text.oninput=()=>{draft=text.value;fit();sync()};
+    text.onkeydown=e=>{
+      if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&matchMedia('(pointer:fine)').matches){
+        e.preventDefault();if(!send.disabled)form.requestSubmit();
+      }
+    };
+    send.onpointerdown=e=>{
+      if(document.activeElement===text)e.preventDefault();
+    };
+    form.onsubmit=e=>{
+      e.preventDefault();
+      const q=text.value.trim();
+      if(!q||send.disabled)return;
+      draft=text.value='';
+      const out=turn(q);
+      fit();bottom();
+      waitForReply(out,q);
+    };
+    for(const x of d.turns){
+      const out=turn(x.question,x.answer);
+      if(!x.answer&&x.id)waitForReply(out,x.question,x.id);
+    }
+    if(!d.turns.length)el(dialog,'h2','ua-empty','Что разберём?');
+    layout();sync();
   }
 
   async function open(name,keepFilters=false){
+    leaveChat();
     const id=++version, root=document.getElementById(name==='diary'?'diary':'advisor');
     const prefs=editing;editing=false;
     const filters=keepFilters&&root.querySelector('.ua-filters');
     if(!filters){
       root.replaceChildren();
       if(!initData){const demo=box(root,'UCB · личная аналитика');sub(demo,'Открой приложение из личного чата с ботом в Telegram.');return}
-      sub(root,'Загружаю сводку…');
+      sub(root,name==='diary'?'Загружаю сводку…':'Загружаю чат…');
     }else filters.setAttribute('aria-busy','true');
     try{
       const data=await request(name==='diary'?'?days='+period+'&coin='+encodeURIComponent(focus):'');
-      if(id!==version)return;
+      if(id!==version||!root.classList.contains('active'))return;
       if(!data.active){period=30;focus=''}
       const top=filters&&filters.getBoundingClientRect().top;
       root.replaceChildren();
@@ -435,5 +479,5 @@ window.ucbAdvisor=(()=>{
       action(error,'Повторить',()=>open(name));
     }
   }
-  return {open,configure,prefill};
+  return {open,configure,prefill,leaveChat};
 })();

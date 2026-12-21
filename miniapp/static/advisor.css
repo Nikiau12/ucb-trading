@@ -83,21 +83,45 @@
   #diary .ua-filters{display:grid;grid-template-columns:2fr 1fr;align-items:center;gap:16px;margin:14px 0 10px}
   #diary .ua-periods,#diary .ua-symbol{margin:0}
 }
-#advisor .ua-box-link{padding:10px 0}
-#advisor .ua-box-link+.ua-box-link{border-top:1px solid var(--line)}
-#advisor .ua-box-link a{font-size:15px}
-#advisor .ua-quote{font-size:15px}
-#advisor .ua-market{font-variant-numeric:tabular-nums;font-size:14px}
-#advisor .ua-market b{min-width:33px}
-#advisor .ua-market::after{margin-left:3px}
-#advisor .ua-regimes{font-weight:400;color:var(--muted);font-size:13px;flex:1;min-width:0}
 .ucb-assist .coin-dot{width:26px;height:26px}
-#advisor .ua-compose{position:relative;margin-top:14px}
-#advisor .ua-compose textarea{height:74px;padding:13px 60px 12px 12px;resize:vertical;min-height:64px}
-#advisor .ua-compose button{position:absolute;bottom:9px;right:9px;min-width:44px;height:44px;border-radius:50%;font-size:22px}
-#advisor .ua-prompts{margin-top:10px;gap:7px}
-#advisor .ua-prompts button{font-size:13px;padding:7px 10px;min-height:40px;background:transparent;border-radius:22px}
-#advisor .ua-ask>.ua-actions:not(.ua-prompts) button,#advisor .ua-form button[type=submit]{width:100%;min-height:48px;font-size:15px}
+
+/* Only the messages scroll. The input and navigation occupy their own rows. */
+body.ua-in-chat{height:var(--ua-height);min-height:0;overflow:hidden}
+.home-light.ua-in-chat .app-shell{
+  position:fixed;inset:var(--ua-offset) 0 auto;height:var(--ua-height);min-height:0;padding-bottom:0;
+  display:flex;flex-direction:column;overflow:hidden
+}
+.ua-in-chat .topbar,.ua-in-chat .bottom-nav{flex:none;position:static;transform:none}
+.ua-in-chat main,.ua-in-chat #advisor.active{display:flex;flex-direction:column;min-height:0;flex:1}
+.ua-in-chat #advisor.active{padding-block:0;margin:0}
+.ua-in-chat #delivery-notice:not([hidden]){margin:0;max-height:24%;overflow:auto;flex:none}
+#advisor .ua-chat-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:54px}
+#advisor .ua-chat-head h1{font-size:19px;letter-spacing:-.02em}
+#advisor .ua-chat-head button{background:none;border:0;padding-inline:8px 0;color:var(--muted);font-size:14px}
+#advisor .ua-pane{min-height:0;position:relative;flex:1}
+#advisor .ua-history{height:100%;overflow:auto;overscroll-behavior:contain;overflow-anchor:none;scrollbar-width:thin;scrollbar-color:var(--line-strong) transparent}
+#advisor .ua-empty{display:grid;place-items:center;height:100%;font-size:23px;letter-spacing:-.03em}
+#advisor .ua-quote,#advisor .ua-question{font-size:15px;white-space:pre-wrap}
+#advisor .ua-quote:last-child{margin-bottom:6px}
+#advisor .ua-latest{position:absolute;bottom:6px;right:4px;width:44px;height:44px;border-radius:50%;font-size:20px}
+#advisor .ua-latest[hidden]{display:none}
+#advisor .ua-dock{padding:8px 0 12px;flex:none}
+#advisor .ua-dock .ua-sub{font-size:12px;margin:0 0 7px}
+#advisor .ua-compose{display:flex;align-items:flex-end;gap:4px;padding:4px 4px 4px 16px;border-radius:26px;border:1px solid var(--line-strong);background:var(--panel)}
+#advisor .ua-compose:focus-within{border-color:var(--blue);box-shadow:0 0 0 1px var(--blue)}
+#advisor .ua-compose textarea{
+  flex:1;resize:none;min-height:44px;max-height:clamp(44px,calc(var(--ua-height)*.23),132px);
+  padding:11px 0;margin:0;line-height:22px;background:none;border:none;border-radius:0;
+  scroll-margin:0;overscroll-behavior:contain
+}
+#advisor .ua-compose textarea:focus-visible{outline:none}
+#advisor .ua-compose button{flex:none;width:44px;height:44px;border-radius:50%;font-size:22px;scroll-margin:0}
+.home-light.ua-compact .topbar,.home-light.ua-keyboard .topbar,.home-light.ua-keyboard .bottom-nav{display:none}
+.home-light.ua-compact .bottom-nav{grid-template-rows:44px;height:calc(60px + var(--safe-bottom))}
+.ua-compact .brand-credit{display:none}
+.ua-compact #advisor .ua-chat-head{min-height:44px}
+.ua-compact #advisor .ua-dock{padding-block:4px}
+#advisor .ua-ask>.ua-actions button,#advisor .ua-form button[type=submit]{width:100%;min-height:48px;font-size:15px}
 #advisor .ua-form{margin:0}
 #advisor .ua-form label,#advisor legend{font-size:15px;font-weight:560;margin:0 0 17px}
 #advisor .ua-form input:not([type=radio],[type=checkbox]),#advisor select,#advisor textarea{background:var(--panel);margin-top:7px;border:1px solid var(--line);padding:12px}
@@ -138,7 +162,5 @@
   #advisor .ua-coins{gap:5px}
   #advisor .ua-coins .ua-option{font-size:14px;gap:5px}
   .ucb-assist .coin-dot{width:22px;height:22px}
-  #advisor .ua-market{gap:6px;font-size:13px}
-  #advisor .ua-regimes{font-size:12px}
   #advisor .ua-profile{grid-template-columns:1fr}
 }
