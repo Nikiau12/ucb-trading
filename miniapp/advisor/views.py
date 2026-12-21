@@ -109,6 +109,7 @@ def dashboard(
             ok = at and not failed and now - at.timestamp() <= 180
             result.update(
                 account_at=int(at.timestamp()) if at else None,
+                history_error=bool(error),
                 portfolio=snap if ok else None,
                 status="ready" if ok else "stale" if at or failed else "pending",
             )

@@ -70,9 +70,12 @@ def windowed(client, path, start, end, symbol="", depth=0):
     if depth > 12:
         raise AccountUnavailable("incomplete")
     if path == CASH:
-        data = rows(
-            client.get(path, startTime=start, endTime=end, limit=1000), "income"
-        )
+        raw = client.get(path, startTime=start, endTime=end, limit=1000)
+        # BingX returns code=0, data=null for an empty income interval.
+        # get() rejects HTTP/API errors and missing data before this point.
+        if raw is None:
+            return
+        data = rows(raw, "income")
         full = len(data) >= 1000
     else:
         data = rows(

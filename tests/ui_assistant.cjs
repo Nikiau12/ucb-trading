@@ -102,6 +102,37 @@ const init=new URLSearchParams(data).toString();
  await page.locator('[data-target="diary"]').click();
  await page.getByText('Подключи личную аналитику').waitFor();
  await check('ua-diary');
+ // Keep the date controls usable without fabricating win rates or scenarios.
+ const diary=page.locator('#diary');
+ const refreshHistory=()=>diary.getByRole('button',{name:'Обновить'}).click();
+ const emptyRoute='**/api/assistant?days=*';
+ let failed=true;
+ await page.route(emptyRoute,route=>{
+   const days=Number(new URL(route.request().url()).searchParams.get('days'));
+   const now=Math.floor(Date.now()/1000);
+   const wallet=days===7?{net:-0.25,FUNDING_FEE:-0.25}:{net:0};
+   return route.fulfill({json:{active:true,settings:{zone:'UTC'},coins:[],account_at:now,
+     portfolio:{balance:100,equity:100,available:100,risk_pct:0,positions:[]},alert:{},
+     history_error:failed,journal:failed?null:{since:now-86400*Math.min(days,30),updated:now,
+       partial:days===90,stats:{count:0,win_rate:null},wallet,days:{},trades:[],observations:[],groups:{}}}});
+ });
+ await refreshHistory();
+ await diary.getByText(/Не удалось загрузить историю BingX/).waitFor();
+ assert.doesNotMatch(await diary.innerText(),/нет закрытых позиций/);
+ failed=false;
+ await refreshHistory();
+ await diary.getByText('За выбранный период нет закрытых позиций.').waitFor();
+ await diary.getByText('Открытых позиций нет.').waitFor();
+ assert.doesNotMatch(await diary.innerText(),/История ещё не готова|Наблюдения|Profit Factor|Последние закрытия|NaN|undefined/);
+ await check('ua-diary-empty');
+ await diary.getByText('90 дн.',{exact:true}).click();
+ await diary.getByText(/В загруженной части истории нет закрытых/).waitFor();
+ await diary.getByText('7 дн.',{exact:true}).click();
+ await diary.locator('.ua-row').filter({hasText:'Фандинг'}).getByText('-0,25',{exact:true}).waitFor();
+ assert.doesNotMatch(await diary.innerText(),/Прибыльных|повторные входы|История неполная/);
+ await diary.getByText('30 дн.',{exact:true}).click();
+ await diary.locator('.ua-periods [aria-pressed=true]').filter({hasText:'30 дн.'}).waitFor();
+ await page.unroute(emptyRoute);
  let filtered=false;
  await page.route('**/api/assistant?days=*',async route=>{
    const params=new URL(route.request().url()).searchParams;

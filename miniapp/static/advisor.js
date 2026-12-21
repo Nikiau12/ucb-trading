@@ -226,7 +226,11 @@ window.ucbAdvisor=(()=>{
       sub(account,'Риск от цены входа без учёта комиссий и проскальзывания. Стоп может исполниться по другой цене.');
     }else sub(account,d.status==='pending'?'Идёт первая синхронизация. Обнови через минуту.':'Нет свежей сверки с биржей. Проверь подключение.');
     const r=d.journal;
-    if(!r){sub(root,'История ещё не готова.');return}
+    if(!r){
+      if(d.history_error)el(root,'p','ua-danger','Не удалось загрузить историю BingX. Повторим попытку автоматически.');
+      else sub(root,'История ещё не готова.');
+      return;
+    }
     if(d.curve?.length>=2){
       const curve=box(root,'Капитал счёта · USDT');
       const points=d.curve;
@@ -268,14 +272,29 @@ window.ucbAdvisor=(()=>{
     coins.onchange=()=>{focus=coins.value;open('diary',true)};
     sub(report,date(r.since,p.zone)+' — '+date(r.updated,p.zone));
     if(r.partial)el(report,'p','ua-danger','История неполная. Показана доступная часть.');
+    const empty=r.stats.count===0;
+    if(empty){
+      sub(report,r.partial?'В загруженной части истории нет закрытых позиций.':'За выбранный период нет закрытых позиций.');
+      if(!Object.keys(r.wallet).some(key=>key!=='net'))return;
+    }
     const grid=el(report,'div','ua-grid');
     stat(grid,'Итог по движениям',signed(r.wallet.net),tone(r.wallet.net));
     stat(grid,'Закрыто позиций',num(r.stats.count));
-    stat(grid,'Прибыльных, %',num(r.stats.win_rate));
-    stat(grid,'Просадка, USDT',num(r.stats.drawdown));
+    if(!empty){
+      stat(grid,'Прибыльных, %',num(r.stats.win_rate));
+      stat(grid,'Просадка, USDT',num(r.stats.drawdown));
+    }
     row(report,'Комиссии',signed(r.wallet.TRADING_FEE||0));
     row(report,'Фандинг',signed(r.wallet.FUNDING_FEE||0));
     if(!focus)row(report,'Пополнения и выводы',signed(r.wallet.TRANSFER||0));
+    function dailyFlows(){
+      const days=details(report,'По дням');
+      for(const [day,v] of Object.entries(r.days).reverse())row(days,day,signed(v),tone(v));
+    }
+    if(empty){
+      if(Object.keys(r.days).length)dailyFlows();
+      return;
+    }
     row(report,'По закрытым позициям',signed(r.stats.net));
     row(report,'Убытков подряд',num(r.stats.loss_streak));
     row(report,'Средний результат',num(r.stats.expectancy));
@@ -288,8 +307,7 @@ window.ucbAdvisor=(()=>{
     row(scenario,'Итог, USDT',signed(r.scenario.net),tone(r.scenario.net));
     row(scenario,'Просадка, USDT',num(r.scenario.drawdown));
     sub(scenario,'Исторический сценарий. Правила бота остаются прежними.');
-    const days=details(report,'По дням');
-    for(const [day,v] of Object.entries(r.days).reverse())row(days,day,signed(v),tone(v));
+    dailyFlows();
     const obs=box(root,'Наблюдения');
     sub(obs,'По подтверждённым закрытиям. Связь событий не доказывает, что одно вызвало другое.');
     for(const x of r.observations){

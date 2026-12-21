@@ -193,6 +193,8 @@ def account_text(d, p):
 def journal_text(d, p, scenario=False):
     r = d["journal"]
     if r is None:
+        if d.get("history_error"):
+            return "Не удалось загрузить историю BingX. Повторим попытку автоматически."
         return (
             account_text(d, p)
             if not d["active"]
@@ -212,15 +214,20 @@ def journal_text(d, p, scenario=False):
     lines = [title]
     if r["partial"]:
         lines.append("Данные неполные. Результаты только по полученным записям.")
-    lines.extend(
-        [
-            f"Денежный результат {shown(w['net'])} USDT · комиссии {shown(w.get('TRADING_FEE', 0))} · фандинг {shown(w.get('FUNDING_FEE', 0))}",
-            f"Закрыто {s['count']} · в плюс {s['wins']} · в минус {s['losses']}",
-        ]
-    )
+    if not s["count"]:
+        lines.append(
+            "В загруженной части истории нет закрытых позиций."
+            if r["partial"]
+            else "За выбранный период нет закрытых позиций."
+        )
+    if s["count"] or w.keys() - {"net"}:
+        lines.append(
+            f"Денежный результат {shown(w['net'])} USDT · комиссии {shown(w.get('TRADING_FEE', 0))} · фандинг {shown(w.get('FUNDING_FEE', 0))}"
+        )
     if s["count"]:
         lines.extend(
             [
+                f"Закрыто {s['count']} · в плюс {s['wins']} · в минус {s['losses']}",
                 f"Результат закрытых позиций {shown(s['net'])} USDT · доля прибыльных {shown(s['win_rate'])}%",
                 f"Просадка по закрытиям {shown(s['drawdown'])} USDT · убытков подряд {s['loss_streak']}",
             ]
@@ -521,7 +528,18 @@ def respond(connect, job):
         deep = bool(
             re.search(r"подробн|сравни|детальн|сопоставь|detail|compare", q, re.I)
         )
-        allowed = p.external and models() and kind not in ("memory", "profile")
+        # Empty or unavailable history has no trades for the model to analyse.
+        empty_history = (
+            kind in ("journal", "scenario")
+            and d["active"]
+            and (d["journal"] is None or not d["journal"]["stats"]["count"])
+        )
+        allowed = (
+            p.external
+            and models()
+            and kind not in ("memory", "profile")
+            and not empty_history
+        )
         if allowed:
             allowed = store.meter(db, uid, "llm", 5 if deep else 1, 60) and store.meter(
                 db,
