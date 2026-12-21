@@ -2,15 +2,22 @@
 .home-light .bottom-nav button{padding-inline:2px;min-width:0;overflow-wrap:anywhere;font-size:clamp(10px,2.94vw,13px)}
 .home-light .bottom-nav button[data-target=assistant]{letter-spacing:.03em;background:var(--blue-soft);color:var(--blue);font-weight:700;border-radius:22px}
 .home-light .bottom-nav button[data-target=assistant].active{background:var(--blue);color:var(--bg)}
-.ucb-assist{max-width:730px;margin:auto;line-height:1.5;overflow-wrap:anywhere}
+/* One safe inset, shared by UCB AI and the journal inside the app shell. */
+.home-light .ucb-assist{
+  --edge:12px;
+  width:100%;margin:auto;line-height:1.5;overflow-wrap:anywhere;
+  padding-left:max(var(--edge),env(safe-area-inset-left,0px));
+  padding-right:max(var(--edge),env(safe-area-inset-right,0px));
+}
 .ucb-assist h1,.ucb-assist h2,.ucb-assist p{margin:0}
 .ucb-assist h1{font-size:26px;line-height:1.15;letter-spacing:-.04em}
-.ucb-assist h2{font-size:17px;letter-spacing:-.025em}
+.ucb-assist h2{font-size:18px;letter-spacing:-.025em}
 .ucb-assist .ua-top,.ucb-assist .ua-row{display:flex;align-items:center;justify-content:space-between;gap:10px}
-.ucb-assist .ua-top{margin:8px 0 18px}
-.ucb-assist .ua-tag{font:600 10px var(--sans);text-transform:uppercase;letter-spacing:.15em;color:var(--blue);margin-bottom:6px}
-.ucb-assist .ua-sub{font-size:12px;line-height:1.55;color:var(--muted);margin:5px 0}
-#diary .ua-box{padding:18px;border-radius:19px;border:1px solid var(--line);background:var(--panel);margin-bottom:12px}
+.ucb-assist .ua-top{margin:5px 0 22px}
+.ucb-assist .ua-tag{font:600 10px var(--sans);text-transform:uppercase;letter-spacing:.15em;color:var(--blue);margin-bottom:3px}
+.ucb-assist .ua-sub{font-size:13px;line-height:1.45;color:var(--muted);margin:6px 0}
+.ucb-assist .ua-box,.ucb-assist .ua-section{border-top:1px solid var(--line);margin:22px 0 0;padding-top:19px}
+#diary .ua-top+.ua-box{border-top:0;padding-top:0}
 .ucb-assist .ua-actions{display:flex;flex-wrap:wrap;gap:7px;margin:13px 0 0}
 .ucb-assist button,.ua-open{display:inline-flex;align-items:center;justify-content:center;gap:6px;border-radius:12px;min-height:43px;padding:8px 12px;background:var(--panel-2);color:var(--text);font:550 13px var(--sans);border:1px solid var(--line-strong)}
 .ucb-assist .ua-go{background:var(--blue);color:var(--bg);font-weight:650;border:0}
@@ -26,50 +33,55 @@
 .ucb-assist label{font-size:13px;display:block;margin:13px 0}
 .ucb-assist label.ua-toggle{display:flex;align-items:center;gap:11px;min-height:42px;margin:6px 0}
 .ucb-assist input[type=checkbox]{width:20px;height:20px;accent-color:var(--blue);flex:none}
-.ucb-assist details{border-top:1px solid var(--line);margin-top:15px;padding-top:3px}
-.ucb-assist summary{font-weight:600;font-size:14px;padding:13px 0;cursor:pointer}
+.ucb-assist details{border-top:1px solid var(--line);margin:0;padding:0}
+.ucb-assist .ua-box>details:first-of-type{margin-top:14px}
+.ucb-assist summary{list-style:none;display:flex;align-items:center;gap:9px;min-height:52px;font-weight:600;font-size:15px;padding:13px 0;cursor:pointer}
+.ucb-assist summary::-webkit-details-marker{display:none}
+.ucb-assist summary::after{content:"";width:7px;height:7px;flex:none;border:solid var(--muted);border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin:-3px 4px 0 auto}
+.ucb-assist details[open]>summary::after{transform:rotate(225deg);margin-top:4px}
 .ucb-assist a{color:var(--blue);text-decoration:none;font-size:14px}
-.ucb-assist .ua-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:14px 0}
-.ucb-assist .ua-stat{background:var(--panel-2);border-radius:13px;padding:12px;min-width:0}
-.ucb-assist .ua-stat b{font-size:20px;display:block;font-weight:600;letter-spacing:-.03em;font-variant-numeric:tabular-nums}
-.ucb-assist .ua-stat small{color:var(--muted);font-size:12px}
-.ucb-assist .ua-timeline{display:flex;align-items:center;gap:4px;height:70px;margin:14px 0}
-.ucb-assist .ua-timeline span{display:flex;flex:1;height:100%;align-items:flex-end}
-.ucb-assist .ua-timeline i{width:100%;border-radius:3px;background:var(--green)}
-.ucb-assist .ua-timeline .ua-down{align-items:flex-start}
-.ucb-assist .ua-timeline .ua-down i{background:var(--red)}
 .ua-open{width:100%;margin:10px auto 14px;color:var(--blue)}
-.ucb-assist .ua-symbol{display:block;width:100%;padding:11px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--text);font:inherit}
-.ucb-assist svg{display:block;width:100%;margin:10px 0}
-@media(max-width:380px){#diary .ua-box{padding:13px}.ucb-assist h1{font-size:22px}.ucb-assist .ua-top{flex-wrap:wrap}}
+@media(max-width:380px){.ucb-assist h1{font-size:22px}.ucb-assist .ua-top{flex-wrap:wrap}}
 
-/* A single safe inset for the full assistant, including its settings. */
-#advisor{
-  --edge:12px;
-  width:100%;max-width:none;
-  padding-left:max(var(--edge),env(safe-area-inset-left,0px));
-  padding-right:max(var(--edge),env(safe-area-inset-right,0px));
+/* Journal figures can take a full row when the value needs the space. */
+#diary{font-variant-numeric:tabular-nums}
+#diary .ua-box>.ua-go{width:100%;min-height:48px;font-size:15px;margin-top:12px}
+#diary .ua-grid{display:flex;flex-wrap:wrap;gap:15px 12px;margin:16px 0 18px}
+#diary .ua-stat{flex:1 0 calc(50% - 6px);max-width:100%;overflow-wrap:break-word}
+#diary .ua-stat small{display:block;color:var(--muted);font-size:13px;line-height:1.4}
+#diary .ua-stat b{display:block;margin-top:3px;font-size:clamp(19px,5.4vw,23px);line-height:1.25;font-weight:600;letter-spacing:-.03em}
+#diary .ua-row{flex-wrap:wrap;gap:3px 12px;border:0;padding:6px 0;overflow-wrap:break-word}
+#diary .ua-row span{color:var(--muted)}
+#diary .ua-row b{margin-left:auto}
+#diary details[open]{padding-bottom:12px}
+#diary .ua-box>p.ua-danger{font-size:14px;margin:8px 0}
+#diary .ua-position{display:flex;align-items:center;gap:8px;flex:1;flex-wrap:wrap;min-width:0}
+#diary .ua-direction{color:var(--muted);font-size:12px;letter-spacing:.04em}
+#diary .ua-pnl{margin-left:auto;text-align:right}
+#diary .ua-curve{display:block;width:100%;height:clamp(86px,27vw,156px);margin:16px 0 8px}
+#diary .ua-ends{display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px 14px;margin-bottom:12px}
+#diary .ua-ends div{font-weight:600;overflow-wrap:break-word;max-width:100%}
+#diary .ua-ends div:last-child{margin-left:auto;text-align:right}
+#diary .ua-ends time{display:block;font-size:12px;font-weight:400;color:var(--muted)}
+#diary .ua-periods{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:3px;background:var(--panel);border-radius:14px;padding:4px;margin:12px 0}
+#diary .ua-periods button{min-height:44px;font-size:14px;padding:6px 0;border:0;border-radius:10px}
+#diary .ua-periods button:not(.ua-go){background:transparent;color:var(--muted)}
+#diary .ua-filters[aria-busy=true]{opacity:.65}
+#diary .ua-symbol{margin:0 0 10px;background:var(--panel);border-color:var(--line)}
+@media(min-width:720px){
+  #diary .ua-stat{flex-basis:calc(25% - 9px)}
+  #diary .ua-filters{display:grid;grid-template-columns:2fr 1fr;align-items:center;gap:16px;margin:14px 0 10px}
+  #diary .ua-periods,#diary .ua-symbol{margin:0}
 }
-#advisor .ua-top{margin:5px 0 22px}
-#advisor .ua-tag{margin-bottom:3px}
-#advisor h2{font-size:18px}
-#advisor .ua-sub{font-size:13px;line-height:1.45;margin:6px 0}
-#advisor .ua-box,#advisor .ua-section{border-top:1px solid var(--line);margin:22px 0 0;padding-top:19px}
 #advisor .ua-box-link{padding:10px 0}
 #advisor .ua-box-link+.ua-box-link{border-top:1px solid var(--line)}
 #advisor .ua-box-link a{font-size:15px}
 #advisor .ua-quote{font-size:15px}
-#advisor details{margin-top:0;padding:0}
-#advisor .ua-box>details:first-of-type{margin-top:14px}
-#advisor summary{list-style:none;display:flex;align-items:center;gap:9px;min-height:52px;font-size:15px}
-#advisor summary::-webkit-details-marker{display:none}
-#advisor summary::after{content:"";width:7px;height:7px;flex:none;border:solid var(--muted);border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin:-3px 4px 0 auto}
-#advisor details[open]>summary::after{transform:rotate(225deg);margin-top:4px}
 #advisor .ua-market{font-variant-numeric:tabular-nums;font-size:14px}
 #advisor .ua-market b{min-width:33px}
 #advisor .ua-market::after{margin-left:3px}
 #advisor .ua-regimes{font-weight:400;color:var(--muted);font-size:13px;flex:1;min-width:0}
-#advisor .coin-dot{width:26px;height:26px}
+.ucb-assist .coin-dot{width:26px;height:26px}
 #advisor .ua-compose{position:relative;margin-top:14px}
 #advisor .ua-compose textarea{height:74px;padding:13px 60px 12px 12px;resize:vertical;min-height:64px}
 #advisor .ua-compose button{position:absolute;bottom:9px;right:9px;min-width:44px;height:44px;border-radius:50%;font-size:22px}
@@ -110,12 +122,12 @@
 #advisor .ua-form .ua-sub+label:not(.ua-toggle),#advisor .ua-form .ua-sub+details{margin-top:16px}
 #advisor .ua-form details:last-of-type{border-bottom:1px solid var(--line)}
 #advisor .ua-form>.ua-actions{margin:22px 0 12px}
-#advisor :is(input,textarea,select,button,summary){scroll-margin-block:94px calc(126px + var(--safe-bottom))}
+.ucb-assist :is(input,textarea,select,button,summary){scroll-margin-block:94px calc(126px + var(--safe-bottom))}
 @media(max-width:370px){
-  #advisor{--edge:10px}
+  .home-light .ucb-assist{--edge:10px}
   #advisor .ua-coins{gap:5px}
   #advisor .ua-coins .ua-option{font-size:14px;gap:5px}
-  #advisor .coin-dot{width:22px;height:22px}
+  .ucb-assist .coin-dot{width:22px;height:22px}
   #advisor .ua-market{gap:6px;font-size:13px}
   #advisor .ua-regimes{font-size:12px}
   #advisor .ua-profile{grid-template-columns:1fr}
