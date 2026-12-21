@@ -36,9 +36,47 @@ window.ucbAdvisor=(()=>{
     action(head,label,fn);
   }
   function configure(){editing=true}
+  const coins={BTC:'Bitcoin',ETH:'Ethereum',SOL:'Solana'};
+  // Keep the existing settings format so Telegram and the Mini App share one watchlist.
+  function watchlist(value=''){
+    const names={BITCOIN:'BTC',ETHEREUM:'ETH',SOLANA:'SOL',БИТКОИН:'BTC',ЭФИРИУМ:'ETH',СОЛАНА:'SOL'};
+    const entries=value.toUpperCase().split(/[,;\s]+/).filter(Boolean).map(item=>{
+      const symbol=item.replace(/[-_/]?USDT$/,'');
+      return names[symbol]||symbol;
+    });
+    return [...new Set(entries)];
+  }
+  function coinMark(parent,coin){
+    const mark=el(parent,'span','coin-dot');
+    mark.setAttribute('aria-hidden','true');
+    mark.innerHTML=coinIconMarkup(coin+'_USDT');
+  }
+  function choices(parent,legend,name,items,selected,multiple=false){
+    const group=el(parent,'fieldset','ua-choice');
+    el(group,'legend','',legend);
+    const options=el(group,'div',multiple?'ua-coins':'ua-style');
+    const inputs=[];
+    for(const [value,title] of Object.entries(items)){
+      const label=el(options,'label');
+      const input=el(label,'input');
+      input.type=multiple?'checkbox':'radio';
+      input.name=name;input.value=value;input.checked=selected.includes(value);
+      const face=el(label,'span','ua-option');
+      if(multiple){
+        coinMark(face,value);
+        el(face,'span','',value);
+        el(face,'span','sr-only',title);
+        el(face,'span','ua-tick').setAttribute('aria-hidden','true');
+      }else face.textContent=title;
+      inputs.push(input);
+    }
+    if(multiple)hydrateCoinIcons(options);
+    return {group,inputs,read:()=>inputs.filter(n=>n.checked).map(n=>n.value)};
+  }
   function settings(root,d){
     root.replaceChildren();
-    header(root,'Мой ассистент','UCB · профиль','Назад',()=>open('assistant'));
+    window.scrollTo(0,0);
+    header(root,'Настройки','UCB AI','Назад',()=>open('assistant'));
     const form=el(root,'form','ua-form');
     const p=d.settings||{zone:Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC',memory:true,morning:9,evening:21,quiet_start:23,quiet_end:8};
     const controls={};
@@ -59,14 +97,31 @@ window.ucbAdvisor=(()=>{
       controls[k]=input;
       return input;
     }
-    el(form,'h2','','С чего начнём?');
-    sub(form,'Можно начать с рынка без биржи. Опрос и лимиты заполняются по желанию.');
-    field(form,'experience','Торговый опыт','text',{'':'Не указан','начинаю':'Только начинаю','до года':'До года','1–3 года':'1–3 года','более 3 лет':'Больше трёх лет'});
-    field(form,'trading','Стиль торговли','text',{'':'Пока не определился','скальпинг':'Скальпинг','внутри дня':'Внутри дня','среднесрочная':'Среднесрочная','долгосрочная':'Долгосрочная'});
-    field(form,'watch','Монеты через запятую').placeholder='BTC, ETH, SOL';
-    field(form,'goal','Цели и предпочтения','area').placeholder='Следить за повторными входами';
-    field(form,'style','Формат ответов','text',{short:'Коротко',detail:'Подробно'});
+    const saved=watchlist(p.watch);
+    const watch=choices(form,'Мои монеты','watch',coins,saved,true);
+    const additional=saved.filter(symbol=>!Object.hasOwn(coins,symbol));
+    const hint=sub(watch.group,'Можно выбрать несколько монет.');
+    let watchChanged=false;
+    function selectionChanged(){
+      watchChanged=true;
+      hint.textContent=watch.read().length?'Можно выбрать несколько монет.':'Без выбора новости по всем монетам.';
+      watch.group.querySelector('.ua-reset')?.remove();
+    }
+    watch.group.addEventListener('change',selectionChanged);
+    if(additional.length){
+      hint.textContent='В прежнем списке также есть '+additional.join(', ')+'. Новый выбор заменит его.';
+      action(watch.group,'Сбросить список',()=>{
+        for(const input of watch.inputs)input.checked=false;
+        selectionChanged();
+      },'ua-reset');
+    }
+    field(form,'goal','Цели и предпочтения','area').placeholder='Например, следить за повторными входами после убытка';
+    const style=choices(form,'Формат ответов','style',{short:'Коротко',detail:'Подробно'},[p.style||'short']);
+    const profile=el(form,'div','ua-profile');
+    field(profile,'experience','Торговый опыт','text',{'':'Не указан','начинаю':'Только начинаю','до года':'До года','1–3 года':'1–3 года','более 3 лет':'Больше трёх лет'});
+    field(profile,'trading','Стиль торговли','text',{'':'Не выбран','скальпинг':'Скальпинг','внутри дня':'Внутри дня','среднесрочная':'Среднесрочная','долгосрочная':'Долгосрочная'});
     field(form,'zone','Часовой пояс').required=true;
+    el(form,'h2','ua-section','Счёт и память');
     const acc=field(form,'account','Анализировать мой счёт BingX и историю до 93 дней, только чтение','check');
     acc.disabled=!d.connected;
     if(!d.connected) action(form,'Подключить BingX',()=>showView('settings'));
@@ -75,6 +130,7 @@ window.ucbAdvisor=(()=>{
     sub(form,'История в UCB хранится до 30 дней. При выключенной памяти ответы доступны до 10 минут без продолжения контекста.');
     const note=field(form,'note','Что запомнить обо мне','area');
     note.disabled=!memory.checked;memory.onchange=()=>{note.disabled=!memory.checked};
+    el(form,'h2','ua-section','Текст и голос');
     const provider=field(form,'external','Разрешаю передавать в OpenAI вопросы, относящиеся к ним сводки, заметку и контекст для ответа','check');
     const voice=field(form,'voice','Разрешаю расшифровывать мои голосовые сообщения через OpenAI','check');
     if(!d.capabilities.openai){
@@ -103,11 +159,12 @@ window.ucbAdvisor=(()=>{
     const error=el(form,'div','ua-danger');error.setAttribute('role','alert');
     form.onsubmit=async e=>{
       e.preventDefault();submit.disabled=true;error.textContent='';
-      const data={};
+      const data={watch:watchChanged?watch.read().join(', '):(p.watch||''),style:style.read()[0]};
       for(const [k,n] of Object.entries(controls))data[k]=n.type==='checkbox'?n.checked:n.type==='number'?(n.value===''?null:n.valueAsNumber):n.value;
       try{
         await request('/settings',{method:'PUT',body:JSON.stringify(data)});
         await open('assistant');
+        window.scrollTo(0,0);
       }catch{error.textContent='Проверь часовой пояс, лимиты и соединение с BingX.'}
       finally{submit.disabled=false}
     };
@@ -235,11 +292,12 @@ window.ucbAdvisor=(()=>{
   function conversation(root,d){
     const p=d.settings||{};
     const provider=p.external&&d.capabilities.openai;
+    const favorites=watchlist(p.watch).filter(c=>Object.hasOwn(coins,c));
     header(root,'Ассистент',provider?'UCB AI · OpenAI':'UCB · локальные расчёты','Настройки',()=>settings(root,d));
     const dialog=el(root,'div');
     const ask=el(root,'div','ua-ask');
     el(ask,'h2','',d.settings?'Что разберём?':'Твой рынок и сделки');
-    sub(ask,d.settings?(provider?'Голосовые можно отправить в Telegram.':'Доступны отчёты по темам ниже. Свободный диалог и голос требуют OpenAI.'):'Выбери монеты и часовой пояс. Подключать биржу можно позже.');
+    sub(ask,d.settings?(provider?(p.voice?'Голосовые можно отправить в Telegram.':'Голосовые сообщения можно включить в настройках.'):'Доступны отчёты по темам ниже. Свободный диалог и голос требуют OpenAI.'):'Выбери монеты и формат ответов. Подключить биржу можно позже.');
     if(!d.settings){
       action(el(ask,'div','ua-actions'),'Включить ассистента',()=>settings(root,d),'ua-go');
     }else{
@@ -257,10 +315,11 @@ window.ucbAdvisor=(()=>{
         }
       }
       if(past.length)turn(past.at(-1).question,past.at(-1).answer,past.at(-1).model);
-      const prompts=el(ask,'div','ua-actions');
       const form=el(ask,'form','ua-compose');
-      const text=el(form,'textarea');text.maxLength=2000;text.placeholder='Например, что с BTC?';text.setAttribute('aria-label','Вопрос ассистенту');
+      const first=favorites[0]||'BTC';
+      const text=el(form,'textarea');text.maxLength=2000;text.placeholder='Например, что с '+first+'?';text.setAttribute('aria-label','Вопрос ассистенту');
       const send=el(form,'button','ua-go','↑');send.type='submit';send.setAttribute('aria-label','Отправить');
+      const prompts=el(ask,'div','ua-actions ua-prompts');
       if(draft){text.value=draft;draft='';requestAnimationFrame(()=>text.scrollIntoView({block:'center'}))}
       if(!d.online){send.disabled=true;sub(ask,'Связь с ботом восстанавливается. Обнови страницу позже.')}
       async function submit(q){
@@ -284,12 +343,18 @@ window.ucbAdvisor=(()=>{
         finally{send.disabled=!d.online}
       }
       form.onsubmit=e=>{e.preventDefault();submit(text.value.trim())};
-      for(const q of ['Рынок BTC','Мой риск','Сделки за неделю','Новости','Без повторных входов 12 ч'])action(prompts,q,()=>submit(q));
+      for(const q of ['Рынок '+first,'Мой риск','Сделки за неделю','Новости','Без повторных входов 12 ч'])action(prompts,q,()=>submit(q));
     }
     const m=box(root,'Состояние рынка');
     sub(m,'День и 4 часа · последняя закрытая свеча BingX');
-    for(const [coin,x] of Object.entries(d.market)){
-      const a=details(m,coin+'  ·  '+phases[x.daily]+' / '+phases[x.h4]+'   '+signed(x.change)+'%');
+    const markets=Object.entries(d.market).sort(([a],[b])=>Number(favorites.includes(b))-Number(favorites.includes(a)));
+    for(const [coin,x] of markets){
+      const a=details(m,'');
+      const line=a.querySelector('summary');line.className='ua-market';
+      coinMark(line,coin);
+      el(line,'b','',coin);
+      el(line,'span','ua-regimes',phases[x.daily]+' / '+phases[x.h4]);
+      el(line,'span',tone(x.change),signed(x.change)+'%');
       sub(a,date(x.at,p.zone)+' · '+(p.zone||'местное время'));
       row(a,'Закрытие',num(x.price));row(a,'Изменение за 24 ч',signed(x.change)+'%',tone(x.change));
       if(x.intraday){
@@ -302,7 +367,8 @@ window.ucbAdvisor=(()=>{
       row(a,'Диапазон 20 свечей',num(x.low)+' – '+num(x.high));
       if(x.daily!==x.h4)sub(a,'Направления на разных масштабах расходятся.');
     }
-    if(!Object.keys(d.market).length)sub(m,'Свежие свечи пока недоступны.');
+    hydrateCoinIcons(m);
+    if(!markets.length)sub(m,'Свежие свечи пока недоступны.');
     const news=box(root,'Календарь и новости');
     for(const x of d.news){
       const card=el(news,'div','ua-box-link');
