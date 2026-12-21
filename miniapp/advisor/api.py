@@ -5,7 +5,7 @@ from uuid import UUID
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import store, views
+from . import memory, store, views
 
 
 class Ask(BaseModel):
@@ -50,6 +50,8 @@ def build(owner, db, limiter):
                 points = broker_points(conn, uid, data["now"] - days * 86400)
                 data["curve"] = points
             data["settings"] = p.model_dump() if p else None
+            if memory.enabled(p):
+                data["long_term"] = memory.snapshot(conn, uid, p)
             data["turns"] = store.recent(conn, uid, 25) if p and p.memory else []
             data["online"] = store.enabled() and bool(data["capabilities"])
             return data
@@ -99,6 +101,25 @@ def build(owner, db, limiter):
             if not row:
                 raise HTTPException(404, "Question unavailable")
             return dict(answer=row[0], model=row[1])
+
+    @api.delete("/memory/{item}")
+    def forget_memory(item: int, x_telegram_init_data: str = Header(default="")):
+        uid = identify(x_telegram_init_data, "change", 12)
+        with db() as conn:
+            p, _ = store.profile(conn, uid, True)
+            if not memory.enabled(p) or not memory.erase(conn, uid, item):
+                raise HTTPException(404, "Memory unavailable")
+        return {"ok": True}
+
+    @api.delete("/memory")
+    def reset_memory(x_telegram_init_data: str = Header(default="")):
+        uid = identify(x_telegram_init_data, "change", 12)
+        with db() as conn:
+            p, _ = store.profile(conn, uid, True)
+            if not memory.enabled(p):
+                raise HTTPException(404, "Memory unavailable")
+            memory.erase(conn, uid)
+        return {"ok": True}
 
     @api.delete("/conversation")
     def reset(x_telegram_init_data: str = Header(default="")):
