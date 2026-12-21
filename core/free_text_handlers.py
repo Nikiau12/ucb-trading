@@ -33,6 +33,9 @@ def bind_free_text_handler(router: Router, services) -> SimpleNamespace:
                 reply_markup=services._ready_keyboard(lang),
             )
             return
+        assistant = getattr(services, "assistant", None)
+        if assistant and await assistant.chat_if_active(message, services):
+            return
         if services.asks_for_plan_scan(message.text):
             await services.cmd_scan(services._CommandView(message, message.from_user, "/scan"))
             return

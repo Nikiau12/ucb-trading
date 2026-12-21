@@ -326,6 +326,10 @@ function hydrateCoinIcons(root=document){
   });
 }
 
+for(const [lang,[diary,assistantProfile]] of Object.entries({
+  ru:['Дневник','Память и настройки UCB AI'],en:['Journal','UCB AI settings'],de:['Journal','UCB AI Einstellungen'],
+  fr:['Journal','Réglages UCB AI'],es:['Diario','Ajustes de UCB AI']
+}))Object.assign(translations[lang],{diary,assistantProfile});
 function applyLanguage(){
   document.documentElement.lang=language;
   document.querySelectorAll('[data-i18n]').forEach(element=>element.textContent=tr(element.dataset.i18n));
@@ -961,6 +965,7 @@ function showView(name,navTarget=name){
   window.scrollTo({top:0,behavior:'smooth'});
   if(name==='overview')requestAnimationFrame(()=>resizeChart(overviewChart));
   if(name==='settings')refreshDemoAccountIfVisible();
+  if(name==='assistant'||name==='diary')window.ucbAdvisor.open(name);
 }
 function showToast(text){
   const toast=$('#toast');
@@ -997,7 +1002,9 @@ async function load(){
     selectTimeframe(selectedSignal?.timeframe||'4h');
     applyLanguage();
     if(new URLSearchParams(window.location.search).get('view')==='settings'||new URLSearchParams(window.location.search).get('view')==='account')showView('settings');
-    await loadHomeChart();
+    const firstView=new URLSearchParams(window.location.search).get('view');
+    if(firstView==='assistant'||firstView==='diary')showView(firstView);
+    if($('#overview-view').classList.contains('active'))await loadHomeChart();
   }catch(error){showToast(error.message||'Connection error')}
 }
 async function refreshLiveData(){
@@ -1024,7 +1031,7 @@ async function refreshLiveData(){
     renderSignals();
     renderMajorMarkets();
     renderHome();
-    await loadHomeChart();
+    if($('#overview-view').classList.contains('active'))await loadHomeChart();
   }catch(error){
     if(profile?.bingx_account?.connected){
       profile.bingx_account.unavailable=true;
@@ -1034,7 +1041,13 @@ async function refreshLiveData(){
     }
   }
 }
-document.querySelectorAll('.bottom-nav button').forEach(button=>button.addEventListener('click',async()=>{showView(button.dataset.target);if(button.dataset.target==='overview'&&chartFollowsSelectedSignal){chartFollowsSelectedSignal=false;selectedSignal=preferredSignal();selectTimeframe('4h');renderHome();await loadHomeChart();}}));
+document.querySelectorAll('.bottom-nav button').forEach(button=>button.addEventListener('click',async()=>{
+  showView(button.dataset.target);
+  if(button.dataset.target==='overview'){
+    if(chartFollowsSelectedSignal){chartFollowsSelectedSignal=false;selectedSignal=preferredSignal();selectTimeframe('4h');renderHome()}
+    try{await loadHomeChart()}catch(error){showToast(error.message||'Market data unavailable')}
+  }
+}));
 document.querySelectorAll('[data-go]').forEach(button=>button.addEventListener('click',()=>showView(button.dataset.go)));
 document.querySelectorAll('[data-filter]').forEach(button=>button.addEventListener('click',()=>{activeFilter=button.dataset.filter;renderSignals()}));
 $('#signal-preferences-form').addEventListener('change',()=>{
@@ -1226,7 +1239,12 @@ document.addEventListener('keydown',event=>{
   if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus();}
   else if(!event.shiftKey&&(document.activeElement===last||!controls.includes(document.activeElement))){event.preventDefault();first?.focus();}
 });
-$('#refresh').addEventListener('click',async()=>{await load()});
+$('#refresh').addEventListener('click',async()=>{
+  const view=$('.view.active')?.dataset.view;
+  if(view==='assistant'&&($('#advisor .ua-form')||$('#advisor textarea')?.value))return;
+  if(view==='assistant'||view==='diary')return window.ucbAdvisor.open(view);
+  await load();
+});
 window.addEventListener('resize',()=>resizeChart(overviewChart));
 tg?.setHeaderColor?.('#0b1019');
 tg?.setBackgroundColor?.('#0b1019');
@@ -1455,3 +1473,10 @@ $('#tracking-button').addEventListener('click',async()=>{
   }catch(error){showToast(tr('trackingFailed'));}
   finally{trackingBusy=false;renderTracking(signal);renderSignals();}
 });
+
+document.getElementById('ua-settings').onclick=()=>{window.ucbAdvisor.configure();showView('assistant')};
+document.getElementById('ua-signal').onclick=()=>{
+  if(!selectedSignal?.id)return;
+  window.ucbAdvisor.prefill('Разбери сигнал #'+selectedSignal.id);
+  showView('assistant');
+};

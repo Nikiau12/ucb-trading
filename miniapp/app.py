@@ -48,8 +48,12 @@ except ImportError:
     )
 
 try:
+    from .signal_history import PAID_SIGNALS_SQL
+    from .advisor import api as advisor_api, store as advisor_store
     from . import bingx_account as accounts, bingx_demo, tracking, groups, signal_markets, signal_preferences
 except ImportError:
+    from signal_history import PAID_SIGNALS_SQL
+    from advisor import api as advisor_api, store as advisor_store
     import bingx_account as accounts, bingx_demo, tracking, groups, signal_markets, signal_preferences
 
 logger = logging.getLogger("ucb.miniapp")
@@ -452,43 +456,6 @@ def subscription_fields(user_id: int | None = None, *, exact: bool = False) -> d
         "bingx_referral_verified": referral.get("status") == "verified",
     }
 
-
-PAID_SIGNALS_SQL = f"""
-WITH mine AS (
-    SELECT s.*
-    FROM signals s
-    JOIN user_signal_access a ON a.signal_id = s.id
-    WHERE a.telegram_user_id = %s
-      AND s.source NOT IN ('scanner', 'spike', 'smc', 'scalp')
-)
-SELECT id, symbol, side, confidence, price, entry, stop, tp1, tp2,
-       price_unit, contract_size, vol_unit, min_vol, max_vol, max_leverage, min_notional,
-       created_at, source, reason, regime, timeframe, strategy_metadata
-FROM (
-    SELECT id, symbol, side, confidence, price, entry, stop, tp1, tp2,
-           price_unit, contract_size, vol_unit, min_vol, max_vol, max_leverage, min_notional,
-           created_at, source, reason, regime, timeframe, strategy_metadata
-    FROM signals shared
-    WHERE source = 'scanner'
-      AND UPPER(symbol) ~ '(_USDT|/USDT)(:USDT)?$'
-      AND NOT EXISTS (
-          SELECT 1 FROM mine p
-          WHERE p.source = 'personal_scanner' AND p.symbol = shared.symbol AND p.side = shared.side
-            AND p.strategy_metadata->>'version' = shared.strategy_metadata->>'version'
-            AND p.strategy_metadata->>'decision_key' = shared.strategy_metadata->>'decision_key'
-      )
-    UNION
-    SELECT s.id, s.symbol, s.side, s.confidence, s.price, s.entry,
-           s.stop, s.tp1, s.tp2, s.price_unit, s.contract_size, s.vol_unit,
-           s.min_vol, s.max_vol, s.max_leverage, s.min_notional, s.created_at, s.source,
-           s.reason, s.regime, s.timeframe, s.strategy_metadata
-    FROM mine s
-    WHERE UPPER(s.symbol) ~ '(_USDT|/USDT)(:USDT)?$'
-) history
-WHERE symbol = ANY(%s) OR id = ANY(%s)
-ORDER BY created_at DESC
-LIMIT 30
-"""
 
 TRIAL_SIGNALS_SQL = f"""
 SELECT s.id, s.symbol, s.side, s.confidence, s.price, s.entry,
@@ -1269,6 +1236,8 @@ class TrackingUpdate(BaseModel):
 
 @app.exception_handler(RequestValidationError)
 async def validation_error(request: Request, exc: RequestValidationError):
+    if request.url.path.startswith("/api/assistant"):
+        return JSONResponse(status_code=422, content={"detail": "Invalid request"})
     if request.url.path in {'/api/bingx-account', '/api/bingx-demo-account'}:
         return JSONResponse(status_code=422, content={'detail':'Invalid API credentials'})
     from fastapi.exception_handlers import request_validation_exception_handler
@@ -1288,6 +1257,7 @@ def connect_bingx(payload: BingxCredentials, x_telegram_init_data: str = Header(
     try:
         with db() as connection:
             accounts.connect_account(connection, uid, api_key, secret)
+            advisor_store.reset_account(connection, uid)
             return accounts.account_status(connection, uid)
     except accounts.AccountUnavailable:
         raise HTTPException(503, 'Could not connect BingX. Check read permissions or try again later.') from None
@@ -1301,6 +1271,7 @@ def disconnect_bingx(x_telegram_init_data: str = Header(default='')):
     uid = int(user['id'])
     with db() as connection:
         connection.execute('DELETE FROM bingx_accounts WHERE telegram_user_id=%s', (uid,))
+        advisor_store.reset_account(connection, uid)
         connection.execute("UPDATE user_trade_tracking SET position_id=NULL,tp1_order_id=NULL,execution_state='unverified' WHERE telegram_user_id=%s AND status='active'", (uid,))
         connection.execute("UPDATE signal_update_deliveries SET status='sent',last_error='account_disconnected' WHERE telegram_user_id=%s AND event_type='tp1_filled' AND status IN ('pending','failed')", (uid,))
     return {'connected':False}
@@ -1365,3 +1336,5 @@ app.include_router(personal_api)
 app.include_router(profile_api)
 app.include_router(billing_api)
 app.include_router(signals_api)
+
+app.include_router(advisor_api.build(get_user, db, rate_limiter))

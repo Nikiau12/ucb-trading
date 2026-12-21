@@ -52,6 +52,7 @@ from core.config import (
     ACCESS_STATE_FILE, USER_REGISTRY_FILE, TRONGRID_API_KEY, MINI_APP_URL,
 )
 from core.tron_payment import TronPaymentVerifier
+from core import assistant, assistant_runtime
 from core.chat_policy import is_private_chat, language_for_start
 from core.access_handlers import bind_access_handlers
 from core.background_loops import bind_background_loops
@@ -843,6 +844,7 @@ async def _handle_spikes(message):
 # ОБРАБОТЧИК ТЕКСТА (natural language)
 # ═══════════════════════════════════════════
 
+assistant.bind(free_text_router, sys.modules[__name__])
 _free_text_handlers = bind_free_text_handler(free_text_router, sys.modules[__name__])
 handle_text = _free_text_handlers.handle_text
 
@@ -1007,12 +1009,17 @@ async def main():
     t3 = asyncio.create_task(listing_watcher_loop())
     t4 = asyncio.create_task(signal_lifecycle_loop())
     t5 = asyncio.create_task(group_shadow_loop()) if database_url else None
+    advisor_task = (asyncio.create_task(assistant_runtime.serve(sys.modules[__name__]))
+                    if assistant.available() else None)
     try:
         await dp.start_polling(bot_instance)
     finally:
         t1.cancel(); t2.cancel(); t3.cancel(); t4.cancel()
         if t5 is not None:
             t5.cancel()
+        if advisor_task:
+            advisor_task.cancel()
+            await asyncio.gather(advisor_task, return_exceptions=True)
         await exchange.close()
         await notifier.close()
         if lock is not None:

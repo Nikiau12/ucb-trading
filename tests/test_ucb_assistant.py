@@ -1,0 +1,553 @@
+import asyncio
+import os
+import time
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from uuid import uuid4
+
+import psycopg
+import pytest
+from cryptography.fernet import Fernet
+from fastapi.testclient import TestClient
+from psycopg import sql
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
+
+from core import assistant
+from core import assistant_runtime as rt
+from miniapp import app, bingx_account, schema
+from miniapp.advisor import (
+    alerts,
+    broker,
+    dialogue,
+    feeds,
+    journal,
+    market,
+    risk,
+    store,
+    views,
+)
+
+
+@pytest.fixture
+def connect(monkeypatch):
+    url = os.getenv("TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("No local test DB")
+    cfg = conninfo_to_dict(url)
+    assert cfg["host"] in ("localhost", "127.0.0.1") and cfg["dbname"].startswith(
+        "ucb_test"
+    )
+    name = "advisor_" + uuid4().hex
+    with psycopg.connect(url, autocommit=True) as db:
+        db.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(name)))
+    dsn = make_conninfo(url, options="-c search_path=" + name)
+    try:
+        monkeypatch.setenv("DATABASE_URL", dsn)
+        monkeypatch.setenv("BINGX_CREDENTIALS_KEY", Fernet.generate_key().decode())
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+        monkeypatch.setattr(app, "DATABASE_URL", dsn)
+        schema.apply_migrations(dsn)
+        schema.apply_migrations(dsn)
+        yield lambda: psycopg.connect(dsn)
+    finally:
+        with psycopg.connect(url, autocommit=True) as db:
+            db.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(name)))
+
+
+def fixture_view(db, uid=101):
+    store.save(db, uid, store.Preferences())
+    encrypted = bingx_account.encrypt_credentials(uid, "test-read-key", "local-secret")
+    db.execute(
+        """INSERT INTO bingx_accounts(telegram_user_id,credentials,key_hint)
+       VALUES(%s,%s,'demo')""",
+        (uid, encrypted),
+    )
+    store.save(
+        db,
+        uid,
+        store.Preferences(account=True, total=1.0, critical=True, overnight=True),
+    )
+
+
+@pytest.fixture
+def position():
+    return {
+        "symbol": "BTC-USDT",
+        "positionSide": "LONG",
+        "positionId": "859",
+        "avgPrice": "100",
+        "positionAmt": "2",
+        "markPrice": "101",
+        "liquidationPrice": "75",
+    }
+
+
+@pytest.fixture
+def order():
+    return dict(
+        symbol="BTC-USDT",
+        positionSide="LONG",
+        side="SELL",
+        stopPrice="95",
+        origQty="2",
+        type="STOP_MARKET",
+        status="NEW",
+    )
+
+
+def test_unknown_risk_and_liquidation(position, order):
+    wallet = dict(balance="1000")
+    ok = risk.portfolio(wallet, [position], [order])
+    assert ok["risk_pct"] == 1 and ok["known"] == 10
+    for orders in (
+        None,
+        [],
+        [order, order],
+        [dict(order, origQty="1")],
+        [dict(order, positionId="556")],
+        [dict(order, side="BUY")],
+        [dict(order, type="TAKE_PROFIT_MARKET")],
+    ):
+        check = risk.portfolio(wallet, [position], orders)
+        assert check["risk_pct"] is None and check["missing"] == 1
+    short = dict(
+        position, positionSide="SHORT", positionAmt="-2", liquidationPrice="104"
+    )
+    sl = dict(order, positionSide="SHORT", side="BUY", stopPrice=103)
+    s = risk.portfolio(wallet, [short], [sl])
+    assert s["known"] == 6
+    assert any(
+        k.startswith("liq")
+        for k in risk.risks(s, store.Preferences(liquidation=4), {}, 1)
+    )
+    assert risk.portfolio(dict(balance="0"), [], [])["risk_pct"] is None
+
+
+def test_market_only_closed_data_and_entry_alignment():
+    end = market.H * 9000
+    bars = [
+        dict(
+            time=end - market.H * (1000 - i),
+            high=100 + i + 1,
+            low=100 + i - 1,
+            close=100 + i,
+            volume=20,
+        )
+        for i in range(1000)
+    ]
+    a = market.evaluate(bars, end)
+    assert a["daily"] == a["h4"] == a["k3"] == "U"
+    assert (
+        market.evaluate(bars + [dict(bars[-1], time=end, close=100000)], end + 100) == a
+    )
+    assert market.at_entry({"BTC": a}, "BTC", end - market.H * 800) == "?"
+    assert market.at_entry({"BTC": a}, "BTC", end) == "U"
+    assert market.evaluate(bars[1:200], end) is None
+    assert market.evaluate(bars[:-2] + bars[-1:], end) is None
+    assert market.evaluate(bars, end + market.H) is None
+    assert "history" not in market.public({"BTC": a})["BTC"]
+
+
+def test_trade_analytics_exclude_transfers_and_avoid_double_count():
+    rows = [
+        dict(
+            id=str(i),
+            opened=i * 100 + 1,
+            closed=i * 100 + 10,
+            side="LONG",
+            coin="BTC",
+            net=v,
+        )
+        for i, v in enumerate([-1, -1, 3])
+    ]
+    moves = [
+        dict(type="TRANSFER", amount=500, ts=2),
+        dict(type="REALIZED_PNL", amount=2, ts=3),
+        dict(type="TRADING_FEE", amount=-0.3, ts=4),
+        dict(type="FUNDING_FEE", amount=-0.1, ts=5),
+    ]
+    a = journal.analyze(rows, moves, "UTC", 500, {})
+    assert a["wallet"]["net"] == 1.6
+    assert a["stats"]["net"] == 1 and a["stats"]["drawdown"] == 2
+    assert a["stats"]["loss_streak"] == 2
+    assert a["scenario"]["skipped"] == 2
+    assert all(x.get("small", True) for x in a["observations"])
+    assert journal.losses([], 10, "UTC", 500, 450) == {}
+    assert journal.pnl_stats([])["win_rate"] is None
+
+
+def test_intraday_alignment():
+    now = 900 * 400
+    bars = [
+        dict(time=i * 900, low=90 + i, high=110 + i, close=100 + i, volume=1)
+        for i in range(401)
+    ]
+    snapshot = market.intraday(bars, now + 3)
+    assert snapshot["price"] == 499
+    assert snapshot["m15"] == snapshot["h1"] == "U"
+    assert market.intraday(bars[:380] + bars[381:], now) is None
+    assert market.intraday(bars, now + 1800) is None
+
+
+def test_authenticated_routes_private_context_and_purge(connect, monkeypatch):
+    def fake_auth(value):
+        return {"id": int(value)}
+
+    monkeypatch.setattr(app, "telegram_user", fake_auth)
+    with connect() as db:
+        store.put_cache(db, "capabilities", {"openai": False})
+        store.put_cache(db, "market", {})
+    api = "/api/assistant"
+    h = {"X-Telegram-Init-Data": "15"}
+    other = {"X-Telegram-Init-Data": "16"}
+    with TestClient(app.app) as client:
+        assert client.get(api).status_code == 401
+        assert (
+            client.put(api + "/settings", headers=h, json={"uid": 16}).status_code
+            == 422
+        )
+        assert (
+            client.put(
+                api + "/settings", headers=h, json={"zone": "not/timezone"}
+            ).status_code
+            == 422
+        )
+        assert (
+            client.put(api + "/settings", headers=h, json={"account": True}).status_code
+            == 409
+        )
+        assert (
+            client.put(
+                api + "/settings", headers=h, json={"note": "private diary"}
+            ).status_code
+            == 200
+        )
+        assert client.put(api + "/settings", headers=other, json={}).status_code == 200
+        payload = dict(request_id=str(uuid4()), text="Что с BTC?")
+        res = client.post(api + "/ask", headers=h, json=payload)
+        assert res.status_code == 200
+        assert client.post(api + "/ask", headers=h, json=payload).json() == res.json()
+        with connect() as db:
+            store.enqueue(db, 15, "А на ETH?", "tg991", "telegram")
+            job = store.claim(db)
+            assert store.claim(db) is None
+        dialogue.respond(connect, job)
+        with connect() as db:
+            nxt = store.claim(db)
+        dialogue.respond(connect, nxt)
+        path = api + "/answer/" + str(res.json()["id"])
+        assert client.get(path, headers=h).json()["answer"]
+        assert client.get(path, headers=other).status_code == 404
+        turns = client.get(api, headers=h).json()["turns"]
+        assert len(turns) == 2 and turns[-1]["kind"].startswith("market|ETH|")
+        assert not client.get(api, headers=other).json()["turns"]
+        assert client.delete(api + "/conversation", headers=h).is_success
+        assert client.get(api, headers=h).json()["settings"]["note"] == "private diary"
+        assert client.delete(api, headers=h).is_success
+        assert client.get(api, headers=h).json()["settings"] is None
+        assert client.get(api, headers=other).json()["settings"]
+
+
+def test_account_import_replay_and_stale(connect, monkeypatch, position, order):
+    now = int(time.time())
+    calls = []
+
+    def fake(self, path, **params):
+        calls.append(path)
+        if path == broker.BAL:
+            return [dict(asset="USDT", balance="500", equity="502")]
+        if path == broker.POS:
+            return [position]
+        if path == broker.ORD:
+            return dict(orders=[order])
+        if path == broker.CASH:
+            return [
+                dict(
+                    asset="USDT",
+                    symbol="BTC-USDT",
+                    tranId="z",
+                    time=1000 * (now - 100),
+                    incomeType="REALIZED_PNL",
+                    income="5",
+                )
+            ]
+        if path == broker.FILLS:
+            return [
+                dict(
+                    symbol="BTC-USDT",
+                    tradeId="f",
+                    orderId="o",
+                    time=1000 * (now - 110),
+                    side="BUY",
+                    price="95",
+                    qty="1",
+                )
+            ]
+        if path == broker.TRADES:
+            return dict(
+                positionHistory=[
+                    dict(
+                        positionId="a",
+                        positionSide="LONG",
+                        symbol="BTC-USDT",
+                        openTime=1000 * (now - 120),
+                        updateTime=1000 * (now - 100),
+                        netProfit="5",
+                    )
+                ]
+            )
+        raise AssertionError(path)
+
+    monkeypatch.setattr(broker.Reader, "get", fake)
+    with connect() as db:
+        fixture_view(db)
+        assert rt.due_accounts(db) == [101]
+    for _ in range(2):
+        broker.update_account(connect, 101)
+        with connect() as db:
+            p, _ = store.profile(db, 101)
+            d = views.dashboard(db, 101, p)
+            assert d["portfolio"]["risk_pct"] == 2.0
+            assert d["journal"]["wallet"]["net"] == 5
+            assert d["journal"]["stats"]["count"] == 1
+            assert len(broker.activity(db, 101, "fill", 0)) == 1
+            alerts.evaluate(db, 101)
+            db.execute(
+                "UPDATE advisor_accounts SET history_at=now()-interval '5 minutes'"
+            )
+    with connect() as db:
+        assert (
+            db.execute("SELECT count(*) FROM advisor_events WHERE uid=101").fetchone()[
+                0
+            ]
+            == 1
+        )
+        db.execute("UPDATE advisor_accounts SET as_of=now()-interval '5 minutes'")
+        assert views.dashboard(db, 101, p)["portfolio"] is None
+        store.reset_account(db, 101)
+        assert store.profile(db, 101)[0].account is False
+        assert not db.execute("SELECT * FROM advisor_records").fetchall()
+    assert set(calls) == broker.Reader.PATHS - {"/openApi/swap/v2/trade/order"}
+
+
+def test_privacy_boundaries_and_confirmation(connect, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "offline-test")
+    calls = []
+
+    def reply(url, **options):
+        calls.append(options["json"])
+        return SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: dict(
+                status="completed",
+                output=[
+                    dict(
+                        type="message",
+                        content=[dict(type="output_text", text="Проверь направление.")],
+                    )
+                ],
+            ),
+        )
+
+    monkeypatch.setattr(dialogue.requests, "post", reply)
+    for i, active in enumerate([False, True]):
+        with connect() as db:
+            store.save(db, 42, store.Preferences(external=active))
+            store.enqueue(db, 42, "Объясни риск", str(i), "telegram")
+            job = store.claim(db)
+        dialogue.respond(connect, job)
+    assert (
+        len(calls) == 1
+        and not calls[0]["store"]
+        and "offline-test" not in calls[0]["input"]
+    )
+    with connect() as db:
+        store.enqueue(db, 42, "Запомни про BTC", "3", "telegram")
+        job = store.claim(db)
+        assert not store.profile(db, 42)[0].note
+    dialogue.respond(connect, job)
+    with connect() as db:
+        assert not store.profile(db, 42)[0].note
+        with pytest.raises(ValueError):
+            store.enqueue(db, 42, "sk-" + "a" * 42, "4", "telegram")
+        store.clear(db, 42)
+        assert store.recent(db, 42) == []
+
+
+def test_voice_uses_recorded_audio(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "offline-test")
+
+    def reply(url, **kwargs):
+        assert url.endswith("/audio/transcriptions")
+        assert dict(kwargs["data"])["model"] == "gpt-transcribe"
+        assert kwargs["files"]["file"][0].endswith(".ogg")
+        return SimpleNamespace(status_code=200, json=lambda: {"text": "Риск"})
+
+    monkeypatch.setattr(dialogue.requests, "post", reply)
+    assert dialogue.transcribe(b"fixture") == "Риск"
+    with pytest.raises(ValueError):
+        dialogue.transcribe(b"")
+
+
+def test_scheduling_and_silence():
+    night = datetime(2026, 1, 4, 1, tzinfo=timezone.utc)
+    p = store.Preferences(critical=True, reports=True)
+    assert not alerts.allowed(p, "critical", night)
+    p.overnight = True
+    assert alerts.allowed(p, "critical", night)
+    assert not alerts.allowed(p, "important", night)
+    assert not alerts.allowed(store.Preferences(), "behavior", night.replace(hour=12))
+
+
+def test_feed_formats():
+    raw = "<rss><channel><item><title>News</title><link>https://example.org/story</link><pubDate>Wed, 9 Dec 2026 19:00:00 GMT</pubDate></item></channel></rss>"
+    assert list(feeds.parse("Fed", raw))[0][1] == "News"
+    with pytest.raises(ValueError):
+        list(feeds.parse("Fed", "<!DOCTYPE bad>" + raw))
+    raw = "<tr><td>Jan. 13, 2026</td><td>08:30 AM</td></tr>"
+    assert list(feeds.parse("BLS", raw))[0][0] == int(
+        datetime(2026, 1, 13, 13, 30, tzinfo=timezone.utc).timestamp()
+    )
+    assert dialogue.classify("А по эфиру?", [dict(kind="journal|BTC|7|")])[:3] == (
+        "journal",
+        "ETH",
+        7,
+    )
+
+
+def test_direct_messages_preserve_shortcuts(connect):
+    with connect() as db:
+        store.save(db, 53, store.Preferences())
+    m = SimpleNamespace(
+        chat=SimpleNamespace(id=53),
+        from_user=SimpleNamespace(id=53),
+        message_id=12,
+        text="Анализ BTC",
+    )
+    assert not asyncio.run(assistant.chat_if_active(m, None))
+    m.text = "По какой причине упал BTC?"
+    assert asyncio.run(assistant.chat_if_active(m, None))
+    with connect() as db:
+        assert store.claim(db)[2] == m.text
+
+
+def test_retry_order_and_deleted_conversation(connect):
+    sent = []
+
+    async def send(**kw):
+        sent.append(kw["chat_id"])
+        if len(sent) == 1:
+            raise TimeoutError()
+
+    async def run(fn, *args):
+        return fn(*args)
+
+    s = SimpleNamespace(
+        notifier=SimpleNamespace(paused_users=set()),
+        bot_instance=SimpleNamespace(send_message=send),
+    )
+    with connect() as db:
+        store.save(db, 8, store.Preferences())
+        for key in ("a", "b"):
+            store.enqueue(db, 8, "Новости", key, "telegram")
+        db.execute("UPDATE advisor_turns SET answer='ok',finished_at=now()")
+        first = rt.deliverable(db)
+        assert first and not rt.deliverable(db)
+    with pytest.raises(TimeoutError):
+        asyncio.run(rt.route_update(s, first, run))
+    with connect() as db:
+        db.execute("UPDATE advisor_turns SET send_after=now()")
+        assert first == rt.deliverable(db)
+    asyncio.run(rt.route_update(s, first, run))
+    with connect() as db:
+        second = rt.deliverable(db)
+        assert second[0] != first[0]
+        store.clear(db, 8)
+    asyncio.run(rt.route_update(s, second, run))
+    assert sent == [8, 8]
+
+
+def test_alert_requires_two_snapshots_then_only_on_recurrence(connect, monkeypatch):
+    data = dict(
+        portfolio=dict(positions=[]),
+        journal=None,
+        news=[],
+        alert={"stop1": "Стоп не подтверждён"},
+    )
+    monkeypatch.setattr(views, "dashboard", lambda *args: data)
+    now = int(time.time())
+    with connect() as db:
+        fixture_view(db)
+
+        def count():
+            return db.execute("SELECT count(*) FROM advisor_events").fetchone()[0]
+
+        for i, snapshot in enumerate([0, 0, 1, 1, 2, 3, 4]):
+            data["account_at"] = now + snapshot
+            alerts.evaluate(db, 101, now + i)
+            assert count() == int(i >= 2)
+        db.execute("UPDATE advisor_events SET sent=now()")
+        data["alert"] = {}
+        alerts.evaluate(db, 101, now + 10)
+        data["alert"] = {"stop1": "Снова нет стопа"}
+        for i in range(2):
+            data["account_at"] += 1
+            alerts.evaluate(db, 101, now + 11 + i)
+        assert count() == 2
+        store.reset_account(db, 101)
+        assert not count()
+
+
+def test_question_withdrawn_before_external_call(connect, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "unit-test")
+    monkeypatch.setattr(
+        dialogue, "explain", lambda *args: pytest.fail("deleted question reached model")
+    )
+    with connect() as db:
+        store.save(db, 42, store.Preferences(external=True))
+        store.enqueue(db, 42, "BTC за неделю", "b", "telegram")
+        job = store.claim(db)
+        store.clear(db, 42)
+    dialogue.respond(connect, job)
+
+
+def test_signal_owner_and_profile(connect):
+    with connect() as db:
+        store.save(db, 8, store.Preferences(note="заметка"))
+        tid = db.execute(
+            "INSERT INTO signals(symbol,side,confidence,entry) VALUES('BTC_USDT','LONG',0.9,40) RETURNING id"
+        ).fetchone()[0]
+        db.execute(
+            "INSERT INTO user_signal_access(telegram_user_id,signal_id) VALUES (8,%s)",
+            (tid,),
+        )
+        assert not views.signal(db, 9, tid)
+        store.save(db, 9, store.Preferences())
+        db.execute(
+            "INSERT INTO subscriptions(telegram_user_id,paid_until) VALUES(9,now()+interval '1 day')"
+        )
+        assert views.signal(db, 9, tid)["entry"] == 40
+        db.execute("UPDATE signals SET source='personal_scanner' WHERE id=%s", (tid,))
+        assert not views.signal(db, 9, tid)
+        assert views.signal(db, 8, tid)["entry"] == 40
+        p, _ = store.profile(db, 8)
+        assert "заметка" in dialogue.evidence(
+            "profile", views.dashboard(db, 8, p), p, None
+        )
+
+
+def test_stress_and_limits(position, order):
+    p = store.Preferences(total=1.5)
+    a = risk.portfolio(dict(balance=1000), [position], [order])
+    data = {"portfolio": a, "active": True, "account_at": 10, "alert": {}}
+    assert "-10.10" in dialogue.stress_text(data, p, "Что если BTC упадёт на 5%?")
+    assert "превышен" in dialogue.stress_text(data, p, "Что если добавить риск 1%?")
+    assert dialogue.classify("Что ты обо мне помнишь?")[0] == "profile"
+    assert dialogue.classify("Почему я теряю деньги?")[0] == "journal"
+    unknown = risk.portfolio(
+        dict(balance=1000), [position], [dict(order, stopPrice=72)]
+    )
+    assert unknown["risk_pct"] is None
+    assert "неизвестен" in dialogue.stress_text(
+        dict(data, portfolio=unknown), p, "Что если добавить риск 1%?"
+    )

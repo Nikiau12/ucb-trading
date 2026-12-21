@@ -1,0 +1,340 @@
+/* No personal data or credential storage in the browser. */
+window.ucbAdvisor=(()=>{
+  let editing=false, version=0, draft='';
+  function prefill(q){draft=q}
+  let period=30, focus='';
+  const request=(suffix='',options={})=>api('/api/assistant'+suffix,options);
+  const phases={U:'Рост',D:'Падение',R:'Боковик',T:'Переход','?':'Нет данных'};
+  const num=n=>Number.isFinite(n)?n.toLocaleString('ru-RU',{maximumFractionDigits:6}):'—';
+  const signed=n=>Number.isFinite(n)?(n>0?'+':'')+num(n):'—';
+  const date=(ts,zone)=>new Date(ts*1000).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit',timeZone:zone});
+  const el=(parent,tag,cls='',text='')=>{
+    const a=document.createElement(tag);
+    if(cls)a.className=cls;
+    a.textContent=text;parent.append(a);return a;
+  };
+  function action(root,text,fn,cls=''){
+    const b=el(root,'button',cls,text);
+    b.type='button';b.onclick=fn;return b;
+  }
+  function row(root,key,value,color=''){
+    const r=el(root,'div','ua-row');
+    el(r,'span','',key);el(r,'b',color,value);
+  }
+  const tone=n=>n>0?'ua-good':n<0?'ua-danger':'';
+  function stat(root,key,value,cls=''){
+    const s=el(root,'div','ua-stat');el(s,'small','',key);el(s,'b',cls,value);
+  }
+  const box=(root,label)=>{const section=el(root,'div','ua-box');el(section,'h2','',label);return section};
+  const sub=(root,text)=>el(root,'p','ua-sub',text);
+  function details(root,title){
+    const node=el(root,'details');el(node,'summary','',title);return node;
+  }
+  function header(root,title,tag,label,fn){
+    const head=el(root,'div','ua-top'),left=el(head,'div');
+    el(left,'div','ua-tag',tag);el(left,'h1','',title);
+    action(head,label,fn);
+  }
+  function configure(){editing=true}
+  function settings(root,d){
+    root.replaceChildren();
+    header(root,'Мой ассистент','UCB · профиль','Назад',()=>open('assistant'));
+    const form=el(root,'form','ua-form');
+    const p=d.settings||{zone:Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC',memory:true,morning:9,evening:21,quiet_start:23,quiet_end:8};
+    const controls={};
+    function field(group,k,label,type='text',options=null){
+      const l=el(group,'label',type==='check'?'ua-toggle':'');
+      const input=el(l,options?'select':type==='area'?'textarea':'input');
+      const text=document.createTextNode(label);
+      if(type==='check'){
+        l.append(text);input.type='checkbox';input.checked=!!p[k];
+      }else{
+        l.prepend(text);
+        if(options)for(const [name,title] of Object.entries(options))input.add(new Option(title,name));
+        else if(type==='area'){input.maxLength=k==='note'?600:300;input.rows=3}
+        else {input.type=type;if(type==='number'){input.step='any';input.min=0;input.max=200}}
+        if(p[k]!=null)input.value=p[k];
+      }
+      input.name=k;
+      controls[k]=input;
+      return input;
+    }
+    el(form,'h2','','С чего начнём?');
+    sub(form,'Можно начать с рынка без биржи. Опрос и лимиты заполняются по желанию.');
+    field(form,'experience','Торговый опыт','text',{'':'Не указан','начинаю':'Только начинаю','до года':'До года','1–3 года':'1–3 года','более 3 лет':'Больше трёх лет'});
+    field(form,'trading','Стиль торговли','text',{'':'Пока не определился','скальпинг':'Скальпинг','внутри дня':'Внутри дня','среднесрочная':'Среднесрочная','долгосрочная':'Долгосрочная'});
+    field(form,'watch','Монеты через запятую').placeholder='BTC, ETH, SOL';
+    field(form,'goal','Цели и предпочтения','area').placeholder='Следить за повторными входами';
+    field(form,'style','Формат ответов','text',{short:'Коротко',detail:'Подробно'});
+    field(form,'zone','Часовой пояс').required=true;
+    const acc=field(form,'account','Анализировать мой счёт BingX и историю до 93 дней, только чтение','check');
+    acc.disabled=!d.connected;
+    if(!d.connected) action(form,'Подключить BingX',()=>showView('settings'));
+    sub(form,'При отключении анализа удаляются журнал и переписка UCB AI. Действующие ордера не затрагиваются.');
+    const memory=field(form,'memory','Продолжать беседу в Telegram и Mini App','check');
+    sub(form,'История в UCB хранится до 30 дней. При выключенной памяти ответы доступны до 10 минут без продолжения контекста.');
+    const note=field(form,'note','Что запомнить обо мне','area');
+    note.disabled=!memory.checked;memory.onchange=()=>{note.disabled=!memory.checked};
+    const provider=field(form,'external','Разрешаю передавать в OpenAI вопросы, относящиеся к ним сводки, заметку и контекст для ответа','check');
+    const voice=field(form,'voice','Разрешаю расшифровывать мои голосовые сообщения через OpenAI','check');
+    if(!d.capabilities.openai){
+      sub(form,'OpenAI не подключён. Доступны локальные расчёты и сводки UCB.');
+      provider.disabled=!provider.checked;
+    }
+    provider.onchange=()=>{if(!provider.checked)voice.checked=false;voice.disabled=!provider.checked};
+    provider.onchange();
+    sub(form,'Голосовые — до 3 минут из Telegram. UCB не сохраняет аудио. Служебные журналы OpenAI могут храниться до 30 дней. Не отправляй ключи и пароли.');
+    const caps=details(form,'Мои ограничения');
+    sub(caps,'Лимит на одну сделку берётся из аккаунта. Пустое поле отключает соответствующую проверку.');
+    for(const [k,title] of Object.entries({total:'Общий риск до стопов, %',daily:'Дневной убыток, %',weekly:'Недельный убыток, %',max_open:'Количество позиций',liquidation:'Расстояние до ликвидации, %'})){
+      const n=field(caps,k,title,'number');n.min=k==='max_open'?1:0.01;n.max=k==='max_open'?200:100;
+      if(k==='max_open')n.step=1;
+    }
+    const notices=details(form,'Уведомления в Telegram');
+    field(notices,'frequency','Частота','text',{minimal:'Минимальная',normal:'Стандартная',active:'Активная'}).value=p.frequency||'normal';
+    sub(notices,'Минимальная оставляет только включённые отчёты и риск. Старые торговые сигналы настраиваются отдельно.');
+    for(const [k,t] of Object.entries({critical:'Риск и потеря связи',overnight:'Разрешить риск и сбои ночью',important:'Рынок и события',behavior:'Мои торговые привычки',reports:'Утренний обзор и вечерние отчёты'}))field(notices,k,t,'check');
+    for(const [k,t] of Object.entries({morning:'Утро',evening:'Вечер',quiet_start:'Тишина с',quiet_end:'Тишина до'})){
+      const n=field(notices,k,t+' · час от 0 до 23','number');n.max=23;n.step=1;n.required=true;
+    }
+    const submit=el(el(form,'div','ua-actions'),'button','ua-go',d.settings?'Сохранить настройки':'Включить ассистента');
+    submit.type='submit';
+    sub(form,'Профиль хранится до отключения. Можно отозвать согласие и удалить данные в этом разделе. Копии в Telegram удаляются в самом чате.');
+    const error=el(form,'div','ua-danger');error.setAttribute('role','alert');
+    form.onsubmit=async e=>{
+      e.preventDefault();submit.disabled=true;error.textContent='';
+      const data={};
+      for(const [k,n] of Object.entries(controls))data[k]=n.type==='checkbox'?n.checked:n.type==='number'?(n.value===''?null:n.valueAsNumber):n.value;
+      try{
+        await request('/settings',{method:'PUT',body:JSON.stringify(data)});
+        await open('assistant');
+      }catch{error.textContent='Проверь часовой пояс, лимиты и соединение с BingX.'}
+      finally{submit.disabled=false}
+    };
+    if(d.settings){
+      const destroy=el(root,'div','ua-actions');
+      function confirm(text,path){
+        action(destroy,text,()=>{
+          destroy.replaceChildren();
+          el(destroy,'span','','Подтверди удаление. Отменить его нельзя.');
+          action(destroy,'Подтвердить',async()=>{
+            try{await request(path,{method:'DELETE'});await open('assistant')}catch{error.textContent='Не удалось удалить данные.'}
+          },'ua-danger');
+          action(destroy,'Отмена',()=>settings(root,d));
+        },'ua-danger');
+      }
+      confirm('Очистить диалог','/conversation');confirm('Удалить все данные AI','');
+    }
+  }
+
+  function trading(root,d){
+    const p=d.settings||{};
+    header(root,'Дневник','BingX · USDT','Обновить',()=>open('diary'));
+    if(!d.active){
+      const empty=box(root,'Подключи личную аналитику');
+      sub(empty,'После разрешения UCB соберёт доступные сделки за 30 дней. Начисления и переводы учитываются отдельно.');
+      action(empty,d.connected?'Настроить доступ':'Подключить BingX',()=>{
+        if(d.connected){configure();showView('assistant')}else showView('settings');
+      },'ua-go');return;
+    }
+    const a=d.portfolio;
+    const account=box(root,'Открытые позиции');
+    if(a){
+      sub(account,'Обновлено '+date(d.account_at,p.zone)+' · '+p.zone);
+      const grid=el(account,'div','ua-grid');
+      stat(grid,'Баланс, USDT',num(a.balance));
+      stat(grid,'Капитал, USDT',num(a.equity));
+      stat(grid,'Риск до стопов',a.risk_pct==null?'Неизвестен':num(a.risk_pct)+'%');
+      stat(grid,'Доступно, USDT',num(a.available));
+      for(const r of a.positions){
+        const detail=details(account,r.coin+' '+r.side+' · '+signed(r.unreal)+' USDT');
+        row(detail,'Объём',num(r.qty));row(detail,'Вход',num(r.entry));row(detail,'Стоп',num(r.stop));
+        row(detail,'Риск, USDT',num(r.loss));row(detail,'До ликвидации, %',num(r.liquidation_gap));
+      }
+      for(const warning of Object.values(d.alert))el(account,'p','ua-danger',warning);
+      if(!a.positions.length)sub(account,'Открытых позиций нет.');
+      sub(account,'Риск от цены входа без учёта комиссий и проскальзывания. Стоп может исполниться по другой цене.');
+    }else sub(account,d.status==='pending'?'Идёт первая синхронизация. Обнови через минуту.':'Нет свежей сверки с биржей. Проверь подключение.');
+    const r=d.journal;
+    if(!r){sub(root,'История ещё не готова.');return}
+    if(d.curve?.length>=2){
+      const curve=box(root,'Капитал счёта · USDT');
+      const points=d.curve;
+      const values=points.map(x=>x.equity),lo=Math.min(...values),hi=Math.max(...values);
+      const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+      svg.setAttribute('viewBox','0 0 300 82');svg.setAttribute('role','img');
+      svg.setAttribute('aria-label','Капитал от '+num(values[0])+' до '+num(values.at(-1))+' USDT');
+      const span=points.at(-1).at-points[0].at;
+      const path=document.createElementNS(svg.namespaceURI,'path');
+      path.setAttribute('d',points.map((pt,i)=>
+        (i===0||pt.at-points[i-1].at>7200?'M':'L')+
+        ((pt.at-points[0].at)*296/span+2).toFixed(2)+' '+
+        (hi===lo?41:78-(pt.equity-lo)*74/(hi-lo)).toFixed(2)).join(' '));
+      path.setAttribute('stroke','var(--blue)');path.setAttribute('stroke-width','2');path.setAttribute('fill','none');
+      svg.append(path);curve.append(svg);
+      row(curve,date(points[0].at,p.zone),num(values[0]));
+      row(curve,date(points.at(-1).at,p.zone),num(values.at(-1)));
+      sub(curve,'Включает открытые позиции, пополнения и выводы с момента начала наблюдения. Разрывы показывают пропуски данных.');
+    }
+    const report=box(root,'Результат · '+(focus||'все монеты'));
+    const select=el(report,'div','ua-actions');
+    for(const n of [1,7,30,90])action(select,n===1?'24 ч':n+' дн.',()=>{period=n;open('diary')},period===n?'ua-go':'');
+    const coins=el(report,'select','ua-symbol');
+    coins.setAttribute('aria-label','Монета дневника');
+    coins.add(new Option('Все монеты',''));
+    for(const coin of d.coins||[])coins.add(new Option(coin,coin));
+    coins.value=focus;
+    coins.onchange=()=>{focus=coins.value;open('diary')};
+    sub(report,date(r.since,p.zone)+' — '+date(r.updated,p.zone));
+    if(r.partial)el(report,'p','ua-danger','История неполная. Показана доступная часть.');
+    const grid=el(report,'div','ua-grid');
+    stat(grid,'Итог по движениям',signed(r.wallet.net),tone(r.wallet.net));
+    stat(grid,'Закрыто позиций',num(r.stats.count));
+    stat(grid,'Прибыльных, %',num(r.stats.win_rate));
+    stat(grid,'Просадка, USDT',num(r.stats.drawdown));
+    row(report,'Комиссии',signed(r.wallet.TRADING_FEE||0));
+    row(report,'Фандинг',signed(r.wallet.FUNDING_FEE||0));
+    if(!focus)row(report,'Пополнения и выводы',signed(r.wallet.TRANSFER||0));
+    row(report,'По закрытым позициям',signed(r.stats.net));
+    row(report,'Убытков подряд',num(r.stats.loss_streak));
+    row(report,'Средний результат',num(r.stats.expectancy));
+    row(report,'Profit Factor',num(r.stats.profit_factor));
+    sub(report,'Просадка по закрытым позициям. Итог денежных движений может отличаться из-за времени начислений.');
+    const scenario=details(report,'Если пропускать повторные входы');
+    sub(scenario,'Пропускаем входы по той же монете в течение 12 часов после убыточного закрытия. Объёмы остальных позиций сохраняются.');
+    row(scenario,'Пропущено',num(r.scenario.skipped));
+    row(scenario,'Из них прибыльных',num(r.stats.wins-r.scenario.wins));
+    row(scenario,'Итог, USDT',signed(r.scenario.net),tone(r.scenario.net));
+    row(scenario,'Просадка, USDT',num(r.scenario.drawdown));
+    sub(scenario,'Исторический сценарий. Правила бота остаются прежними.');
+    const days=details(report,'По дням');
+    for(const [day,v] of Object.entries(r.days).reverse())row(days,day,signed(v),tone(v));
+    const obs=box(root,'Наблюдения');
+    sub(obs,'По подтверждённым закрытиям. Связь событий не доказывает, что одно вызвало другое.');
+    for(const x of r.observations){
+      const node=details(obs,x.title+' · '+x.n);
+      if(x.avg!=null){
+        row(node,'Среднее, USDT',num(x.avg));row(node,'Остальные',num(x.other_avg));
+        if(x.small)sub(node,'Мало данных для устойчивого вывода.');
+        sub(node,'Позиции '+x.examples.map(n=>'#'+n).join(', '));
+      }else row(node,'Значение',num(x.value));
+    }
+    if(!r.observations.length)sub(obs,'Ждём первые закрытые позиции.');
+    const groups=details(obs,'По активам, времени и режимам');
+    for(const [k,x] of Object.entries(r.groups))row(groups,k+' · '+x.count,signed(x.net),tone(x.net));
+    const list=box(root,'Последние закрытия');
+    for(const x of r.trades){
+      const item=details(list,x.coin+' '+x.side+' · '+signed(x.net)+' USDT');
+      sub(item,'#'+x.id+' · '+date(x.opened,p.zone)+' — '+date(x.closed,p.zone));
+      row(item,'Вход / выход',num(x.entry)+' / '+num(x.exit));
+      row(item,'Рынок при входе',phases[x.phase]);
+      sub(item,x.source||'Связь с сигналом не подтверждена');
+    }
+  }
+
+  function conversation(root,d){
+    const p=d.settings||{};
+    const provider=p.external&&d.capabilities.openai;
+    header(root,'Ассистент',provider?'UCB AI · OpenAI':'UCB · локальные расчёты','Настройки',()=>settings(root,d));
+    const dialog=el(root,'div');
+    const ask=el(root,'div','ua-ask');
+    el(ask,'h2','',d.settings?'Что разберём?':'Твой рынок и сделки');
+    sub(ask,d.settings?(provider?'Голосовые можно отправить в Telegram.':'Доступны отчёты по темам ниже. Свободный диалог и голос требуют OpenAI.'):'Выбери монеты и часовой пояс. Подключать биржу можно позже.');
+    if(!d.settings){
+      action(el(ask,'div','ua-actions'),'Включить ассистента',()=>settings(root,d),'ua-go');
+    }else{
+      function turn(q,a,model){
+        el(dialog,'div','ua-question',q);
+        if(model)el(dialog,'div','ua-tag',model);
+        const out=el(dialog,'div','ua-quote',a||'Готовлю ответ…');
+        return out;
+      }
+      const past=d.turns.filter(t=>t.answer);
+      if(past.length>1){
+        const old=details(dialog,'Предыдущие сообщения · '+(past.length-1));
+        for(const x of past.slice(0,-1)){
+          el(old,'div','ua-question',x.question);el(old,'div','ua-quote',x.answer);
+        }
+      }
+      if(past.length)turn(past.at(-1).question,past.at(-1).answer,past.at(-1).model);
+      const prompts=el(ask,'div','ua-actions');
+      const form=el(ask,'form','ua-compose');
+      const text=el(form,'textarea');text.maxLength=2000;text.placeholder='Например, что с BTC?';text.setAttribute('aria-label','Вопрос ассистенту');
+      const send=el(form,'button','ua-go','↑');send.type='submit';send.setAttribute('aria-label','Отправить');
+      if(draft){text.value=draft;draft='';requestAnimationFrame(()=>text.scrollIntoView({block:'center'}))}
+      if(!d.online){send.disabled=true;sub(ask,'Связь с ботом восстанавливается. Обнови страницу позже.')}
+      async function submit(q){
+        if(!q||send.disabled)return;
+        text.value='';send.disabled=true;
+        const generation=version;
+        const out=turn(q);out.setAttribute('aria-live','polite');out.scrollIntoView({block:'center'});
+        try{
+          const t=await request('/ask',{method:'POST',body:JSON.stringify({text:q,request_id:crypto.randomUUID()})});
+          for(let i=0;i<45&&generation===version;i++){
+            await new Promise(ok=>setTimeout(ok,1450));
+            const result=await request('/answer/'+t.id);
+            if(result.answer){
+              out.textContent=result.answer;
+              out.before(Object.assign(document.createElement('div'),{className:'ua-tag',textContent:result.model}));
+              return;
+            }
+          }
+          out.textContent='Запрос ещё обрабатывается. Открой вкладку позже.';
+        }catch{out.textContent='Не удалось принять вопрос. Проверь лимит и подключение. Не отправляй ключи.'}
+        finally{send.disabled=!d.online}
+      }
+      form.onsubmit=e=>{e.preventDefault();submit(text.value.trim())};
+      for(const q of ['Рынок BTC','Мой риск','Сделки за неделю','Новости','Без повторных входов 12 ч'])action(prompts,q,()=>submit(q));
+    }
+    const m=box(root,'Состояние рынка');
+    sub(m,'День и 4 часа · последняя закрытая свеча BingX');
+    for(const [coin,x] of Object.entries(d.market)){
+      const a=details(m,coin+'  ·  '+phases[x.daily]+' / '+phases[x.h4]+'   '+signed(x.change)+'%');
+      sub(a,date(x.at,p.zone)+' · '+(p.zone||'местное время'));
+      row(a,'Закрытие',num(x.price));row(a,'Изменение за 24 ч',signed(x.change)+'%',tone(x.change));
+      if(x.intraday){
+        row(a,'1 час / 15 минут',phases[x.intraday.h1]+' / '+phases[x.intraday.m15]);
+        row(a,'Закрытие 15 мин',num(x.intraday.price));
+        sub(a,date(x.intraday.at,p.zone)+' · '+(p.zone||'местное время'));
+      }
+      row(a,'№8 · тренд 4ч',phases[x.h4]);row(a,'К2 · эффективность',phases[x.k2]);row(a,'К3 · сила',phases[x.k3]);
+      row(a,'ADX / ATR',num(x.adx)+' / '+num(x.atr)+'%');
+      row(a,'Диапазон 20 свечей',num(x.low)+' – '+num(x.high));
+      if(x.daily!==x.h4)sub(a,'Направления на разных масштабах расходятся.');
+    }
+    if(!Object.keys(d.market).length)sub(m,'Свежие свечи пока недоступны.');
+    const news=box(root,'Календарь и новости');
+    for(const x of d.news){
+      const card=el(news,'div','ua-box-link');
+      const dt=x.date_only?new Date(x.time*1000).toLocaleDateString('ru-RU',{timeZone:'America/New_York'}):date(x.time,p.zone);
+      sub(card,dt+' · '+x.source+(x.official?'':' · сообщение СМИ'));
+      if(x.url.startsWith('https://')){
+        const link=el(card,'a','',x.title);link.href=x.url;link.rel='noopener noreferrer';link.target='_blank';
+      }
+    }
+    if(!d.news.length)sub(news,'Нет новых материалов по выбранным темам.');
+    if(d.feed_errors.length)sub(news,'Недоступны '+d.feed_errors.join(', '));
+  }
+
+  async function open(name){
+    const id=++version, root=document.getElementById(name==='diary'?'diary':'advisor');
+    const prefs=editing;editing=false;
+    root.replaceChildren();
+    if(!initData){const demo=box(root,'UCB · личная аналитика');sub(demo,'Открой приложение из личного чата с ботом в Telegram.');return}
+    sub(root,'Загружаю сводку…');
+    try{
+      const data=await request(name==='diary'?'?days='+period+'&coin='+encodeURIComponent(focus):'');
+      if(id!==version)return;
+      if(!data.active){period=30;focus=''}
+      root.replaceChildren();
+      if(prefs)settings(root,data);
+      else if(name==='diary')trading(root,data);
+      else conversation(root,data);
+    }catch{
+      root.replaceChildren();const error=box(root,'Данные пока недоступны');
+      sub(error,'Проверь соединение или открой приложение заново из Telegram.');
+      action(error,'Повторить',()=>open(name));
+    }
+  }
+  return {open,configure,prefill};
+})();

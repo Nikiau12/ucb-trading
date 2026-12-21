@@ -5,6 +5,8 @@ structured trade plans with personalized risk and position sizing.
 
 [Launch the bot](https://t.me/ucbtrading_bot)
 
+[UCB AI · personal assistant, journal and operator guide (RU)](docs/ASSISTANT.md)
+
 [Product walkthrough](docs/PRODUCT_WALKTHROUGH.md) ·
 [Evaluation report](docs/EVALUATION_REPORT.md) ·
 [Build timeline](docs/BUILD_TIMELINE.md) ·

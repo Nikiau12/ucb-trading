@@ -50,6 +50,7 @@ jobs:
       - name: Validate Mini App JavaScript and display catalogs
         run: |
           node --check miniapp/static/app.js
+          node --check miniapp/static/advisor.js
           node --check miniapp/static/asset-icons.js
           node --check miniapp/static/asset-groups.js
           node --test tests/asset_icons.test.cjs
