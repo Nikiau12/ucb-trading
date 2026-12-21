@@ -750,6 +750,115 @@ def test_question_withdrawn_before_external_call(connect, monkeypatch):
     dialogue.respond(connect, job)
 
 
+@pytest.mark.parametrize(
+    "question,expected",
+    [
+        ("Какая у меня цель?", "вести дневник"),
+        ("Какие у меня цели на неделю?", "вести дневник"),
+        ("Напомни мои торговые цели на месяц", "вести дневник"),
+        ("Какие цели я указал в настройках?", "вести дневник"),
+        ("Ты помнишь мою цель?", "вести дневник"),
+        ("А цели?", "вести дневник"),
+        ("Что ты знаешь о моём стиле торговли?", "среднесрочная"),
+        ("Какой у меня торговый стиль?", "среднесрочная"),
+        ("В каком стиле я торгую?", "среднесрочная"),
+        ("А мой стиль?", "среднесрочная"),
+        ("Какой у меня риск на сделку?", "0,75%"),
+        ("Сколько я рискую в одной сделке?", "0,75%"),
+        ("А какой лимит риска у меня на одну позицию?", "0,75%"),
+        ("Риск на сделку", "0,75%"),
+        ("А какой у меня процент риска на 1 сделку?", "0,75%"),
+    ],
+)
+def test_saved_profile_answer_is_specific(question, expected):
+    p = store.Preferences(
+        goal="вести дневник", trading="среднесрочная", note="личная заметка", total=4
+    )
+    kind, coin, *_ = dialogue.classify(question, [dict(kind="journal|BTC|7|")])
+    assert kind == "profile"
+    assert coin is None
+    answer = dialogue.evidence(kind, {"per_trade": 0.75}, p, coin, question)
+    assert expected in answer
+    assert "личная заметка" not in answer and "4%" not in answer
+    assert sum(s in answer for s in (p.goal, p.trading, "0,75%")) == 1
+
+
+@pytest.mark.parametrize(
+    "question,kind",
+    [
+        ("Мой риск", "risk"),
+        ("Какой риск по открытой позиции BTC?", "risk"),
+        ("Какой риск в этой сделке?", "risk"),
+        ("Какой риск на сделку по BTC сейчас?", "risk"),
+        ("Что если увеличить риск на сделку до 2%?", "stress"),
+        ("Запомни мой риск на сделку", "memory"),
+        ("Как рассчитать риск на сделку?", "risk"),
+        ("Что такое риск на сделку?", "risk"),
+        ("Измени лимит риска на сделку", "memory"),
+        ("Разбери мои сделки за неделю", "journal"),
+        ("Определи мой стиль торговли по моим сделкам", "journal"),
+        ("Какие цели по сигналу #45?", "signal"),
+        ("Какие цели у BTC на неделю?", "market"),
+        ("Какие цели у моей сделки?", "journal"),
+        ("Какой у меня стиль ответов?", "chat"),
+    ],
+)
+def test_profile_read_does_not_capture_other_requests(question, kind):
+    assert dialogue.classify(question)[0] == kind
+
+
+def test_market_question_after_personal_question():
+    assert dialogue.classify("А по ETH?", [dict(kind="profile||7|")])[:2] == (
+        "market",
+        "ETH",
+    )
+
+
+def test_profile_questions_with_empty_journal(connect, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "offline-test")
+    monkeypatch.setattr(dialogue, "explain", lambda *a: pytest.fail("unexpected model"))
+    p = store.Preferences(
+        account=True, external=True, goal="соблюдать план", trading="внутри дня"
+    )
+    with connect() as db:
+        fixture_view(db)
+        store.save(db, 101, p)
+        db.execute(
+            "UPDATE advisor_accounts SET history_at=now(),history_from=now()-interval '30 days' WHERE uid=101"
+        )
+        db.execute("UPDATE user_profiles SET risk_pct=1.5 WHERE telegram_user_id=101")
+        assert views.dashboard(db, 101, p)["journal"]["stats"]["count"] == 0
+
+    def ask(question, origin):
+        with connect() as db:
+            store.enqueue(db, 101, question, str(uuid4()), origin)
+            job = store.claim(db)
+        dialogue.respond(connect, job)
+        with connect() as db:
+            turn = store.recent(db, 101, 1)[0]
+            assert turn["kind"].startswith("profile|") and turn["model"] == "UCB"
+            return turn["answer"]
+
+    assert p.goal in ask("Какие у меня цели на неделю?", "web")
+    assert p.trading in ask("Что ты знаешь о моём стиле торговли?", "telegram")
+    assert "1,5%" in ask("Какой у меня риск на сделку?", "web")
+    with connect() as db:
+        db.execute("UPDATE user_profiles SET risk_pct=1 WHERE telegram_user_id=101")
+    reply = ask("Мои цели, стиль торговли и риск на сделку", "telegram")
+    assert p.goal in reply and p.trading in reply and "1%" in reply
+    with connect() as db:
+        assert store.profile(db, 101)[0] == p
+        assert not db.execute("SELECT 1 FROM advisor_meter WHERE kind='llm'").fetchone()
+
+
+def test_missing_personal_settings_are_not_inferred():
+    q = "Моя цель, стиль торговли и риск на одну сделку"
+    kind, coin, *_ = dialogue.classify(q)
+    assert kind == "profile"
+    answer = dialogue.evidence(kind, {"per_trade": None}, store.Preferences(), coin, q)
+    assert answer.count("не указан") == 3 and "%" not in answer
+
+
 def test_signal_owner_and_profile(connect):
     with connect() as db:
         store.save(db, 8, store.Preferences(note="заметка"))
