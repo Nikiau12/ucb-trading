@@ -131,15 +131,16 @@ window.ucbAdvisor=(()=>{
     const note=field(form,'note','Что запомнить обо мне','area');
     note.disabled=!memory.checked;memory.onchange=()=>{note.disabled=!memory.checked};
     el(form,'h2','ua-section','Текст и голос');
-    const provider=field(form,'external','Разрешаю передавать в OpenAI вопросы, относящиеся к ним сводки, заметку и контекст для ответа','check');
-    const voice=field(form,'voice','Разрешаю расшифровывать мои голосовые сообщения через OpenAI','check');
+    const provider=field(form,'external','Разрешаю передавать в UCB AI мои вопросы, связанные с ними сводки, заметку и контекст беседы','check');
+    const voice=field(form,'voice','Разрешаю передавать в UCB AI мои голосовые сообщения для расшифровки','check');
     if(!d.capabilities.openai){
       sub(form,'OpenAI не подключён. Доступны локальные расчёты и сводки UCB.');
       provider.disabled=!provider.checked;
     }
     provider.onchange=()=>{if(!provider.checked)voice.checked=false;voice.disabled=!provider.checked};
     provider.onchange();
-    sub(form,'Голосовые — до 3 минут из Telegram. UCB не сохраняет аудио. Служебные журналы OpenAI могут храниться до 30 дней. Не отправляй ключи и пароли.');
+    sub(form,'UCB AI передаёт данные для обработки в OpenAI. Голосовые из Telegram — до 3 минут. UCB AI не сохраняет аудио.');
+    sub(form,'Служебные журналы UCB AI могут храниться до 30 дней. Не отправляй ключи и пароли.');
     const caps=details(form,'Мои ограничения');
     sub(caps,'Лимит на одну сделку берётся из аккаунта. Пустое поле отключает соответствующую проверку.');
     for(const [k,title] of Object.entries({total:'Общий риск до стопов, %',daily:'Дневной убыток, %',weekly:'Недельный убыток, %',max_open:'Количество позиций',liquidation:'Расстояние до ликвидации, %'})){
