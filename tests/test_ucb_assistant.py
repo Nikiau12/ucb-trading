@@ -743,7 +743,7 @@ def test_usdc_backfills_existing_account_and_separates_diary_and_analysis(
     facts = []
 
     def explain(q, summary, *args, **kwargs):
-        facts.append(summary)
+        facts.append((summary, kwargs["account_status"]))
         return "Прочитал подтверждённую сводку.", "offline-test"
 
     monkeypatch.setattr(dialogue, "explain", explain)
@@ -752,9 +752,22 @@ def test_usdc_backfills_existing_account_and_separates_diary_and_analysis(
     )
     assert (
         len(facts) == 1
-        and "BTC-USDC LONG" in facts[0]
-        and "Результат 7 USDC" in facts[0]
+        and "BTC-USDC LONG" in facts[0][0]
+        and "Результат 7 USDC" in facts[0][0]
     )
+    assert "BingX подключён" in facts[0][1]
+    followup = "Что ты можешь сказать по этому поводу. Какая аналитика ?"
+    assert "BTC-USDC LONG" in memory_ask(connect, followup)
+    assert len(facts) == 2 and "Результат 7 USDC" in facts[-1][0]
+    assert "2 USDT" not in facts[-1][0]
+    total = memory_ask(connect, "Я имел ввиду какой общий пнл у меня ?")
+    assert "PnL закрытых позиций · 7 USDC" in total
+    assert "PnL закрытых позиций · 2 USDT" in total
+    assert "История за период неполная." in total
+    assert len(facts) == 2
+    week = memory_ask(connect, "Какой у меня P&L по BTC-USDC за неделю?")
+    assert "В загруженной истории за период нет закрытых позиций." in week
+    assert "7 USDC" not in week and "USDT" not in week
     with connect() as db:
         store.reset_account(db, 101)
         assert not db.execute(
@@ -961,6 +974,19 @@ def test_market_turn_preserves_card_and_rejects_only_bad_figures(
 )
 def test_personal_analysis_routing(q, kind):
     assert dialogue.classify(q)[0] == kind
+
+
+def test_account_followup_skips_an_ungrounded_chat_turn():
+    previous = [{"kind": "journal|BTC|7|"}, {"kind": "chat||30|"}]
+    assert dialogue.classify(
+        "Что ты можешь сказать по этому поводу. Какая аналитика ?", previous
+    )[:3] == ("journal", "BTC", 7)
+    assert dialogue.classify(
+        "Я имел ввиду какой общий пнл у меня ?", previous
+    )[:3] == ("pnl", None, 7)
+    assert dialogue.classify("Объясни, что такое PnL?", previous)[0] == "chat"
+    assert dialogue.classify("Покажи нереализованный PnL BTC")[0] == "portfolio"
+    assert dialogue.classify("Какой PnL у моего шорта BTC-USDC?")[0] == "journal"
 
 
 @pytest.mark.parametrize("kind", ["market", "journal"])
