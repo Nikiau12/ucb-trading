@@ -57,7 +57,7 @@ const init=new URLSearchParams(data).toString();
            return !parseFloat(s.paddingLeft)&&!parseFloat(s.borderLeftWidth)&&s.backgroundColor==='rgba(0, 0, 0, 0)';
          }),
          widths:[...root.querySelectorAll('.ua-box,.ua-grid,.ua-filters,svg,.ua-box>.ua-go')].map(x=>x.getBoundingClientRect().width),
-         rows:new Set([...root.querySelectorAll('.ua-periods button')].map(x=>x.getBoundingClientRect().top)).size,
+         rows:new Set([...root.querySelectorAll('.ua-filters .ua-periods button')].map(x=>x.getBoundingClientRect().top)).size,
          fits:[...root.querySelectorAll('.ua-stat,.ua-ends,.ua-position,.ua-row,summary')].every(x=>x.scrollWidth<=x.clientWidth+1)
        };
      });
@@ -117,7 +117,7 @@ const init=new URLSearchParams(data).toString();
        partial:days===90,stats:{count:0,win_rate:null},wallet,days:{},trades:[],observations:[],groups:{}}}});
  });
  await refreshHistory();
- await diary.getByText(/Не удалось загрузить историю BingX/).waitFor();
+ await diary.getByText(/Не удалось загрузить историю .* BingX/).waitFor();
  assert.doesNotMatch(await diary.innerText(),/нет закрытых позиций/);
  failed=false;
  await refreshHistory();
@@ -146,7 +146,11 @@ const init=new URLSearchParams(data).toString();
        .map((equity,i)=>({equity:large?12345678.123456+equity:equity,at:ts-(13-i)*3600})),
      journal:{since:ts-86400*Number(params.get('days')),updated:ts,stats:{count:3,net:-1.6,drawdown:3,wins:1,loss_streak:2,win_rate:33.33,expectancy:-0.533,profit_factor:0.47},
        wallet:{net:-1.7,TRADING_FEE:-.1},days:{},scenario:{skipped:1,wins:1,net:-1,drawdown:2},observations:[],groups:{},
-       trades:[{id:'01',coin:'BTC',side:'SHORT',opened:ts-7200,closed:ts-3600,entry:45000,exit:large?12345678.123456:45100,net:-1,phase:'R'}]}}});
+       trades:[{id:'01',coin:'BTC',side:'SHORT',opened:ts-7200,closed:ts-3600,entry:45000,exit:large?12345678.123456:45100,net:-1,phase:'R'}]},
+     journal_usdc:{currency:'USDC',since:ts-86400*Number(params.get('days')),updated:ts,
+       stats:{count:1,net:2.5,drawdown:0,wins:1,loss_streak:0,win_rate:100,expectancy:2.5},
+       wallet:{net:2.5},days:{},scenario:{skipped:0,wins:1,net:2.5,drawdown:0},observations:[],groups:{},
+       trades:[{id:'02',coin:'BTC',symbol:'BTC-USDC',currency:'USDC',side:'LONG',opened:ts-7200,closed:ts-3600,entry:45000,exit:45500,net:2.5,phase:'R'}]}}});
  });
  await page.getByText('Обновить',{exact:true}).filter({visible:true}).first().click();
  await page.locator('#diary svg').waitFor();
@@ -167,6 +171,12 @@ const init=new URLSearchParams(data).toString();
  assert.ok(filtered);
  assert(Math.abs((await filterBar.boundingBox()).y-initialY)<2,'filter bar moved after selecting a coin');
  await check('ua-diary-report');
+ await diary.getByRole('button',{name:'USDC',exact:true}).click();
+ await diary.getByText('BTC-USDC',{exact:true}).waitFor();
+ await diary.getByText('+2,5 USDC',{exact:true}).waitFor();
+ await diary.getByText('Просадка, USDC',{exact:true}).first().waitFor();
+ await diary.getByRole('button',{name:'USDT',exact:true}).click();
+ await diary.getByText('Просадка, USDT',{exact:true}).first().waitFor();
  await page.getByText('Если пропускать повторные входы').click();
  await check('ua-scenario');
  await page.locator('[data-target="assistant"]').click();

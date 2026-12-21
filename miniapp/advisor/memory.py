@@ -283,7 +283,8 @@ def learn(db, uid):
         r[0]
         for r in db.execute(
             """SELECT fields FROM advisor_records WHERE uid=%s AND category='trade'
-            AND ts>=%s ORDER BY ts,ref""",
+            AND ts>=%s AND COALESCE(fields->>'currency','USDT')='USDT'
+            ORDER BY ts,ref""",
             (uid, max(floor[0], start - DAY)),
         )
     ]

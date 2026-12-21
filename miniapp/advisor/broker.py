@@ -66,11 +66,12 @@ def snapshot(client):
     return portfolio(wallet, positions, orders)
 
 
-def windowed(client, path, start, end, symbol="", depth=0):
+def windowed(client, path, start, end, symbol="", depth=0, *, currency="USDT"):
     if depth > 12:
         raise AccountUnavailable("incomplete")
     if path == CASH:
-        raw = client.get(path, startTime=start, endTime=end, limit=1000)
+        params = {"currency": currency} if currency != "USDT" else {}
+        raw = client.get(path, startTime=start, endTime=end, limit=1000, **params)
         # BingX returns code=0, data=null for an empty income interval.
         # get() rejects HTTP/API errors and missing data before this point.
         if raw is None:
@@ -85,7 +86,7 @@ def windowed(client, path, start, end, symbol="", depth=0):
                 endTs=end,
                 symbol=symbol,
                 tradingUnit="COIN",
-                currency="USDT",
+                currency=currency,
             ),
             "fill_orders",
         )
@@ -94,34 +95,43 @@ def windowed(client, path, start, end, symbol="", depth=0):
         if end <= start:
             raise AccountUnavailable("overflow")
         mid = (start + end) // 2
-        yield from windowed(client, path, start, mid, symbol, depth + 1)
-        yield from windowed(client, path, mid + 1, end, symbol, depth + 1)
+        yield from windowed(
+            client, path, start, mid, symbol, depth + 1, currency=currency
+        )
+        yield from windowed(
+            client, path, mid + 1, end, symbol, depth + 1, currency=currency
+        )
     else:
         yield from data
 
 
-def history(client, start, end, active=()):
+def history(client, start, end, active=(), *, currency="USDT"):
     out = {}
-    symbols = {p["coin"] + "-USDT" for p in active} if end - start > DAY else set()
+    suffix = "-" + currency
+    symbols = {p["coin"] + suffix for p in active} if end - start > DAY else set()
+    extra = {"currency": currency} if currency != "USDT" else {}
     t = start * 1000
     until = end * 1000
     while t < until:
         stop = min(t + 6 * DAY * 1000 - 1, until)
-        for x in windowed(client, CASH, t, stop):
-            if x.get("asset") != "USDT":
+        for x in windowed(client, CASH, t, stop, currency=currency):
+            if x.get("asset") != currency:
                 continue
             sym = x.get("symbol", "") or ""
-            if re.fullmatch("[A-Z0-9]{1,25}-USDT", sym):
+            if re.fullmatch(r"[A-Z0-9]{1,25}" + suffix, sym):
                 symbols.add(sym)
             ts = int(x["time"]) // 1000
             ref = f"{x['tranId']}-{x['incomeType']}-{x.get('tradeId', '')}-{sym}"
+            if extra:
+                ref = f"{currency}-{ref}"
             if num(x["income"]) is None:
                 raise ValueError("income")
             out["flow", ref] = dict(
                 ts=ts,
-                coin=sym.removesuffix("-USDT"),
+                coin=sym.removesuffix(suffix),
                 amount=num(x["income"]),
                 type=x["incomeType"],
+                **extra,
             )
         t = stop + 1
     complete = True
@@ -132,7 +142,7 @@ def history(client, start, end, active=()):
                     client.get(
                         TRADES,
                         symbol=sym,
-                        currency="USDT",
+                        currency=currency,
                         startTs=start * 1000,
                         endTs=until,
                         pageIndex=i,
@@ -168,11 +178,16 @@ def history(client, start, end, active=()):
                         net=net,
                         size=abs(qty * entry) if qty and entry else None,
                         leverage=num(x.get("leverage")),
+                        **({"symbol": sym, **extra} if extra else {}),
                     )
                 if len(group) < 100:
                     break
             else:
                 complete = False
+            # The diary uses closed positions and cash movements. Keep the
+            # existing USDT executions feed separate from the new USDC journal.
+            if currency == "USDC":
+                continue
             t = start * 1000
             while t < until:
                 stop = min(t + 6 * DAY * 1000 - 1, until)
@@ -220,13 +235,14 @@ def write_records(db, uid, records):
         )
 
 
-def activity(db, uid, cat, after):
+def activity(db, uid, cat, after, currency="USDT"):
     return [
         r[0]
         for r in db.execute(
             """SELECT fields FROM advisor_records WHERE uid=%s AND
-       category=%s AND ts>=%s ORDER BY ts,ref""",
-            (uid, cat, int(after)),
+       category=%s AND ts>=%s AND COALESCE(fields->>'currency','USDT')=%s
+       ORDER BY ts,ref""",
+            (uid, cat, int(after), currency),
         ).fetchall()
     ]
 
@@ -281,6 +297,7 @@ def update_account(connect, uid):
                 )
             },
         )
+    sync_usdc_history(connect, reader, uid, epoch, t)
     retry_from, retry_at = retry or (None, None)
     retrying = retry_from and retry_at and retry_at <= utc(t)
     if last and t - last < 120 and not retrying:
@@ -351,3 +368,61 @@ def update_account(connect, uid):
             not last or retrying or any(k == "trade" for k, _ in records)
         ):
             memory.learn_safely(db, uid)
+
+
+def sync_usdc_history(connect, reader, uid, epoch, now):
+    with connect() as db:
+        row = db.execute(
+            """SELECT history_at,retry_from,retry_at
+               FROM advisor_usdc_history WHERE uid=%s""",
+            (uid,),
+        ).fetchone()
+    last, retry_from, retry_at = row or (None, None, None)
+    at = utc(now)
+    if retry_at and retry_at > at:
+        return
+    if last and now - last.timestamp() < 120 and retry_from is None:
+        return
+    start = max(
+        now - 90 * DAY,
+        int(retry_from.timestamp())
+        if retry_from
+        else int(last.timestamp()) - 900
+        if last
+        else now - 30 * DAY,
+    )
+    try:
+        records, complete = history(reader, start, now, currency="USDC")
+    except (AccountUnavailable, TypeError, ValueError, KeyError):
+        records, complete = {}, False
+    with connect() as db:
+        p, ver = store.profile(db, uid, True)
+        if epoch != ver or not p.account:
+            return
+        current = db.execute(
+            "SELECT history_at,retry_from,retry_at FROM advisor_usdc_history WHERE uid=%s",
+            (uid,),
+        ).fetchone()
+        if current != row:
+            return
+        market = store.cache(db, "market", 86400) or {}
+        for (category, _), record in records.items():
+            if category == "trade":
+                record["phase"] = at_entry(market, record["coin"], record["opened"])
+        write_records(db, uid, records)
+        db.execute(
+            """INSERT INTO advisor_usdc_history(uid,history_at,history_from,history_error,retry_from,retry_at)
+               VALUES(%s,%s,%s,%s,%s,%s)
+               ON CONFLICT(uid) DO UPDATE SET
+               history_at=COALESCE(EXCLUDED.history_at,advisor_usdc_history.history_at),
+               history_from=LEAST(EXCLUDED.history_from,advisor_usdc_history.history_from),
+               history_error=EXCLUDED.history_error,retry_from=EXCLUDED.retry_from,retry_at=EXCLUDED.retry_at""",
+            (
+                uid,
+                at if complete or records else None,
+                utc(start) if complete or records else None,
+                not complete,
+                None if complete else utc(start),
+                None if complete else utc(now + 3600),
+            ),
+        )

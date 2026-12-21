@@ -523,6 +523,133 @@ def test_account_import_replay_and_stale(connect, monkeypatch, position, order):
     assert set(calls) == broker.Reader.PATHS - {"/openApi/swap/v2/trade/order"}
 
 
+def test_usdc_backfills_existing_account_and_separates_diary_and_analysis(
+    connect, monkeypatch
+):
+    now = int(time.time())
+    close = now - 8 * 86400
+    fail_usdc = False
+    portfolio = risk.portfolio(
+        {"balance": "100", "equity": "100", "availableMargin": "100"}, [], []
+    )
+    monkeypatch.setattr(broker, "snapshot", lambda _: portfolio)
+
+    def read(_, path, **params):
+        currency = params.get("currency", "USDT")
+        pair = f"BTC-{currency}"
+        pnl = 7 if currency == "USDC" else 2
+        if path == broker.CASH:
+            if currency == "USDC" and fail_usdc:
+                raise broker.AccountUnavailable("fixture")
+            if params["startTime"] <= close * 1000 <= params["endTime"]:
+                return [
+                    dict(
+                        asset=currency,
+                        symbol=pair,
+                        time=close * 1000,
+                        tranId="same",
+                        incomeType="REALIZED_PNL",
+                        income=str(pnl),
+                    )
+                ]
+            return None
+        if path == broker.TRADES:
+            return [
+                dict(
+                    symbol=pair,
+                    positionId="123",
+                    positionSide="LONG",
+                    openTime=(close - 3600) * 1000,
+                    updateTime=close * 1000,
+                    netProfit=str(pnl),
+                )
+            ]
+        assert path == broker.FILLS and currency == "USDT"
+        return []
+
+    monkeypatch.setattr(broker.Reader, "get", read)
+    with connect() as db:
+        fixture_view(db)
+        profile = store.Preferences(account=True, external=True)
+        store.save(db, 101, profile)
+        db.execute("""UPDATE advisor_accounts SET
+            history_at=now(),history_from=now()-interval '30 days' WHERE uid=101""")
+        broker.write_records(
+            db,
+            101,
+            {
+                ("trade", "BTC-USDT123"): dict(
+                    coin="BTC",
+                    id="123",
+                    side="LONG",
+                    ts=close,
+                    opened=close - 3600,
+                    closed=close,
+                    net=2,
+                )
+            },
+        )
+    # USDT already synced today. USDC must still fetch its first 30-day window.
+    broker.update_account(connect, 101)
+    with connect() as db:
+        d = views.dashboard(db, 101, profile, focus="BTC")
+        assert d["journal"]["stats"]["net"] == 2
+        usdc = d["journal_usdc"]
+        assert not usdc["partial"] and usdc["stats"]["net"] == 7
+        assert usdc["wallet"]["net"] == 7
+        assert [(t["symbol"], t["currency"], t["closed"]) for t in usdc["trades"]] == [
+            ("BTC-USDC", "USDC", close)
+        ]
+        assert not views.dashboard(db, 101, profile, days=7)["journal_usdc"]["stats"][
+            "count"
+        ]
+        explicit = dialogue.evidence(
+            "journal", d, profile, "BTC", "Разбери лонг BTC-USDC"
+        )
+        assert "BTC-USDC LONG" in explicit and "Результат 7 USDC" in explicit
+        assert " USDT" not in explicit
+        both = dialogue.evidence("journal", d, profile, "BTC", "Разбери мои сделки")
+        assert "позиций 2 USDT" in both and "позиций 7 USDC" in both
+        assert "позиций 9" not in both
+        db.execute(
+            "UPDATE advisor_usdc_history SET history_at=now()-interval '10 days' WHERE uid=101"
+        )
+    broker.update_account(connect, 101)
+    with connect() as db:
+        assert len(broker.activity(db, 101, "trade", 0, "USDC")) == 1
+        assert len(broker.activity(db, 101, "flow", 0, "USDC")) == 1
+        db.execute(
+            "UPDATE advisor_usdc_history SET history_at=now()-interval '5 minutes' WHERE uid=101"
+        )
+    fail_usdc = True
+    broker.update_account(connect, 101)
+    with connect() as db:
+        d = views.dashboard(db, 101, profile)
+        assert not d["history_error"] and d["usdc_history_error"]
+        assert d["journal_usdc"]["partial"] and d["journal_usdc"]["stats"]["net"] == 7
+    monkeypatch.setenv("OPENAI_API_KEY", "offline")
+    facts = []
+
+    def explain(q, summary, *args, **kwargs):
+        facts.append(summary)
+        return "Прочитал подтверждённую сводку.", "offline-test"
+
+    monkeypatch.setattr(dialogue, "explain", explain)
+    assert "BTC-USDC LONG" in memory_ask(
+        connect, "Разбери мой лонг BTC-USDC, закрытый в декабре"
+    )
+    assert (
+        len(facts) == 1
+        and "BTC-USDC LONG" in facts[0]
+        and "Результат 7 USDC" in facts[0]
+    )
+    with connect() as db:
+        store.reset_account(db, 101)
+        assert not db.execute(
+            "SELECT 1 FROM advisor_usdc_history WHERE uid=101"
+        ).fetchone()
+
+
 def test_privacy_boundaries_and_confirmation(connect, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "offline-test")
     calls = []
@@ -637,6 +764,26 @@ def test_unknown_price_sign_or_unit_still_blocked(monkeypatch, value):
             "ru",
             False,
         )
+
+
+@pytest.mark.parametrize("currency", ["USDC", "USDT"])
+def test_journal_explanation_preserves_settlement_currency(monkeypatch, currency):
+    answer = f"Результат позиции — 7,25 {currency}."
+    mock_explanation(monkeypatch, answer)
+    args = (
+        "Разбери BTC-USDC",
+        "BTC-USDC LONG · PnL 7.25 USDC",
+        [],
+        store.Preferences(),
+        "ru",
+        False,
+        "journal",
+    )
+    if currency == "USDC":
+        assert dialogue.explain(*args)[0] == answer
+    else:
+        with pytest.raises(dialogue.UnverifiedNumbers, match="settlement currency"):
+            dialogue.explain(*args)
 
 
 def test_market_turn_preserves_card_and_rejects_only_bad_figures(

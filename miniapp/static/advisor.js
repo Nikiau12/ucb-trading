@@ -2,7 +2,7 @@
 window.ucbAdvisor=(()=>{
   let editing=false, version=0, draft='';
   function prefill(q){draft=q}
-  let period=30, focus='';
+  let period=30, focus='', journalCurrency='';
   const request=(suffix='',options={})=>api('/api/assistant'+suffix,options);
   const phases={U:'Рост',D:'Падение',R:'Боковик',T:'Переход','?':'Нет данных'};
   const num=n=>Number.isFinite(n)?n.toLocaleString('ru-RU',{maximumFractionDigits:6}):'—';
@@ -254,15 +254,15 @@ window.ucbAdvisor=(()=>{
     const detail=details(parent,'');
     const line=el(detail.querySelector('summary'),'span','ua-position');
     if(AssetIcons.resolve(position.coin+'_USDT')?.startsWith('/static/'))coinMark(line,position.coin);
-    el(line,'b','',position.coin);
+    el(line,'b','',position.symbol||position.coin);
     el(line,'span','ua-direction',position.side);
-    el(line,'span','ua-pnl '+tone(pnl),signed(pnl)+' USDT');
+    el(line,'span','ua-pnl '+tone(pnl),signed(pnl)+' '+(position.currency||'USDT'));
     return detail;
   }
 
   function trading(root,d){
     const p=d.settings||{};
-    header(root,'Дневник','BingX · USDT','Обновить',()=>open('diary'));
+    header(root,'Дневник','BingX · USDT / USDC','Обновить',()=>open('diary'));
     if(!d.active){
       const empty=box(root,'Подключи личную аналитику');
       sub(empty,'После разрешения UCB соберёт доступные сделки за 30 дней. Начисления и переводы учитываются отдельно.');
@@ -271,7 +271,7 @@ window.ucbAdvisor=(()=>{
       },'ua-go');return;
     }
     const a=d.portfolio;
-    const account=box(root,'Открытые позиции');
+    const account=box(root,'Открытые позиции · USDT');
     if(a){
       sub(account,'Обновлено '+date(d.account_at,p.zone)+' · '+p.zone);
       const grid=el(account,'div','ua-grid');
@@ -289,12 +289,6 @@ window.ucbAdvisor=(()=>{
       if(!a.positions.length)sub(account,'Открытых позиций нет.');
       sub(account,'Риск от цены входа без учёта комиссий и проскальзывания. Стоп может исполниться по другой цене.');
     }else sub(account,d.status==='pending'?'Идёт первая синхронизация. Обнови через минуту.':'Нет свежей сверки с биржей. Проверь подключение.');
-    const r=d.journal;
-    if(!r){
-      if(d.history_error)el(root,'p','ua-danger','Не удалось загрузить историю BingX. Повторим попытку автоматически.');
-      else sub(root,'История ещё не готова.');
-      return;
-    }
     if(d.curve?.length>=2){
       const curve=box(root,'Капитал счёта · USDT');
       const points=d.curve;
@@ -334,6 +328,24 @@ window.ucbAdvisor=(()=>{
     for(const coin of d.coins||[])coins.add(new Option(coin,coin));
     coins.value=focus;
     coins.onchange=()=>{focus=coins.value;open('diary',true)};
+    const currency=journalCurrency||(d.journal_usdc?.stats.count&&!d.journal?.stats.count?'USDC':'USDT');
+    const currencies=el(report,'div','ua-periods ua-currencies');
+    currencies.setAttribute('role','group');currencies.setAttribute('aria-label','Валюта фьючерсов');
+    for(const value of ['USDT','USDC']){
+      const button=action(currencies,value,()=>{journalCurrency=value;open('diary',true)},value===currency?'ua-go':'');
+      button.setAttribute('aria-pressed',String(value===currency));
+    }
+    const r=currency==='USDC'?d.journal_usdc:d.journal;
+    if(!r){
+      const failed=currency==='USDC'?d.usdc_history_error:d.history_error;
+      if(failed)el(report,'p','ua-danger','Не удалось загрузить историю '+currency+'-фьючерсов BingX.');
+      else sub(report,'История '+currency+'-фьючерсов ещё загружается.');
+      return;
+    }
+    renderJournal(root,report,r,currency,p);
+  }
+
+  function renderJournal(root,report,r,currency,p){
     sub(report,date(r.since,p.zone)+' — '+date(r.updated,p.zone));
     if(r.partial)el(report,'p','ua-danger','История неполная. Показана доступная часть.');
     const empty=r.stats.count===0;
@@ -346,7 +358,7 @@ window.ucbAdvisor=(()=>{
     stat(grid,'Закрыто позиций',num(r.stats.count));
     if(!empty){
       stat(grid,'Прибыльных, %',num(r.stats.win_rate));
-      stat(grid,'Просадка, USDT',num(r.stats.drawdown));
+      stat(grid,'Просадка, '+currency,num(r.stats.drawdown));
     }
     row(report,'Комиссии',signed(r.wallet.TRADING_FEE||0));
     row(report,'Фандинг',signed(r.wallet.FUNDING_FEE||0));
@@ -368,8 +380,8 @@ window.ucbAdvisor=(()=>{
     sub(scenario,'Пропускаем входы по той же монете в течение 12 часов после убыточного закрытия. Объёмы остальных позиций сохраняются.');
     row(scenario,'Пропущено',num(r.scenario.skipped));
     row(scenario,'Из них прибыльных',num(r.stats.wins-r.scenario.wins));
-    row(scenario,'Итог, USDT',signed(r.scenario.net),tone(r.scenario.net));
-    row(scenario,'Просадка, USDT',num(r.scenario.drawdown));
+    row(scenario,'Итог, '+currency,signed(r.scenario.net),tone(r.scenario.net));
+    row(scenario,'Просадка, '+currency,num(r.scenario.drawdown));
     sub(scenario,'Исторический сценарий. Правила бота остаются прежними.');
     dailyFlows();
     const obs=box(root,'Наблюдения');
@@ -377,7 +389,7 @@ window.ucbAdvisor=(()=>{
     for(const x of r.observations){
       const node=details(obs,x.title+' · '+x.n);
       if(x.avg!=null){
-        row(node,'Среднее, USDT',num(x.avg));row(node,'Остальные',num(x.other_avg));
+        row(node,'Среднее, '+currency,num(x.avg));row(node,'Остальные',num(x.other_avg));
         if(x.small)sub(node,'Мало данных для устойчивого вывода.');
         sub(node,'Позиции '+x.examples.map(n=>'#'+n).join(', '));
       }else row(node,'Значение',num(x.value));

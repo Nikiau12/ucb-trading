@@ -95,6 +95,8 @@ def dashboard(
         alert={},
         portfolio=None,
         journal=None,
+        journal_usdc=None,
+        usdc_history_error=False,
     )
     if p and need_signal:
         result["signal"] = signal(db, uid, number)
@@ -141,5 +143,33 @@ def dashboard(
             if ok:
                 result["alert"] = risk.risks(snap, p, fresh, per, limits)
                 result["losses"] = limits
+        usdc = db.execute(
+            "SELECT history_at,history_from,history_error FROM advisor_usdc_history WHERE uid=%s",
+            (uid,),
+        ).fetchone()
+        if usdc:
+            updated, since, error = usdc
+            result["usdc_history_error"] = error
+            if updated:
+                report = journal.analyze(
+                    broker.activity(db, uid, "trade", after, "USDC"),
+                    broker.activity(db, uid, "flow", after, "USDC"),
+                    p.zone,
+                    now,
+                    data,
+                    events,
+                    pause,
+                    focus,
+                )
+                report.update(
+                    since=max(after, int(since.timestamp())),
+                    updated=int(updated.timestamp()),
+                    partial=error
+                    or since.timestamp() > after + 180
+                    or now - updated.timestamp() > 600,
+                    focus=focus,
+                    currency="USDC",
+                )
+                result["journal_usdc"] = report
     result["news"] = feeds.select(events, now, [focus] if focus else watch)
     return result

@@ -74,6 +74,7 @@
 #diary .ua-ends div:last-child{margin-left:auto;text-align:right}
 #diary .ua-ends time{display:block;font-size:12px;font-weight:400;color:var(--muted)}
 #diary .ua-periods{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:3px;background:var(--panel);border-radius:14px;padding:4px;margin:12px 0}
+#diary .ua-currencies{grid-template-columns:repeat(2,minmax(0,1fr));max-width:220px;margin:8px 0 12px}
 #diary .ua-periods button{min-height:44px;font-size:14px;padding:6px 0;border:0;border-radius:10px}
 #diary .ua-periods button:not(.ua-go){background:transparent;color:var(--muted)}
 #diary .ua-filters[aria-busy=true]{opacity:.65}
