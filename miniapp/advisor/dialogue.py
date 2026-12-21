@@ -87,7 +87,7 @@ def _profile_fields(q):
 
 
 def classify(q, previous=()):
-    text = q.lower().replace("ё", "е")
+    text = portrait.routing_text(q)
     coins = [
         c for c, v in ALIASES.items() if re.search(r"\b(" + v + r")(?:usdt)?\b", text)
     ]
@@ -802,12 +802,34 @@ def respond(connect, job):
             and kind not in ("memory", "news", "signal")
             else []
         )
+        analysis_question = q
         if candidates:
             # Keep a follow-up question in a mixed message on its own topic.
             tail = re.split(r"(?<=[.!?;])\s+|\n+", q.strip())[-1]
             if tail != q.strip() and tail.endswith("?"):
                 request = classify(tail, prev)
-                if request[0] in (
+                period = re.search(
+                    r"\bкак (?:у меня )?прош(?:ла|[её]л) (недел[яю]|месяц|день)\b",
+                    tail,
+                    re.I,
+                )
+                # A bare "Как прошла неделя по ETH?" normally follows the last
+                # topic. A trading difficulty in this turn supplies that topic.
+                if (
+                    period
+                    and any(c.kind == "mistake" for c in candidates)
+                    and not re.search(r"рын[ок]|цен[аеуы]|тренд", tail, re.I)
+                ):
+                    _, tail_coin, _, _, _ = classify(tail)
+                    kind, coin, days = (
+                        "journal",
+                        tail_coin or coin,
+                        {"неделя": 7, "неделю": 7, "месяц": 30, "день": 1}[
+                            period[1].lower()
+                        ],
+                    )
+                    analysis_question = tail
+                elif request[0] in (
                     "market",
                     "profile",
                     "journal",
@@ -816,6 +838,7 @@ def respond(connect, job):
                     "scenario",
                 ):
                     kind, coin, days, pause, number = request
+                    analysis_question = tail
         selections = [x for x in candidates if x.kind]
         d = views.dashboard(db, uid, p, days, pause, coin, number, kind == "signal")
         scope = _overview_scope(d, p, coin) if kind == "market" else None
@@ -830,7 +853,7 @@ def respond(connect, job):
             sides = [
                 side
                 for side, pattern in (("LONG", "лонг|long"), ("SHORT", "шорт|short"))
-                if re.search(pattern, q, re.I)
+                if re.search(pattern, analysis_question, re.I)
             ]
             data = memory.snapshot(
                 db, uid, p, symbols, sides[0] if len(sides) == 1 else None
@@ -898,9 +921,9 @@ def respond(connect, job):
                         for x in data["items"]
                         if not _outside_overview(x["body"], symbols)
                     ]
-                remembered = memory.context(data, q)
+                remembered = memory.context(data, analysis_question)
         if facts is None:
-            facts = evidence(kind, d, p, coin, q, remembered=remembered)
+            facts = evidence(kind, d, p, coin, analysis_question, remembered=remembered)
         if kind == "chat" and coin:
             facts = market_text(d, p, coin)
         deep = bool(
