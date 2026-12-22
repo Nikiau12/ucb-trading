@@ -31,7 +31,7 @@ from miniapp.advisor import (
     topics,
     views,
 )
-from trading import advisor_signal_shadow, group_shadow
+from trading import advisor_signal_media, advisor_signal_shadow, group_shadow
 
 
 @pytest.fixture
@@ -1738,6 +1738,118 @@ def test_signal_shadow_report_excludes_late_approval_and_missing_costs(connect):
     assert result["ai_paired"]["net_r"] == 1.8
     assert result["net_r_delta"] == 1.1 and result["losing_trades_withheld"] == 1
     assert result["complete_unpaired"] == 1
+
+
+def test_crypto_media_keeps_relevant_timestamped_metadata():
+    now = datetime(2026, 12, 22, 12, tzinfo=timezone.utc).timestamp()
+    entry = {
+        "title": "Solana validator software update",
+        "url": "https://news.example.com/report",
+        "seendate": "20261222T115000Z",
+        "body": "Full article content is not copied.",
+    }
+    result = advisor_signal_media.headlines(
+        "SOL",
+        [
+            entry,
+            dict(entry, url="https://other.example.com/duplicate"),
+            dict(entry, title="Solana future story", seendate="20261222T121500Z"),
+            dict(
+                entry,
+                title="Solana from restricted publisher",
+                url="https://news.cointelegraph.com/a",
+            ),
+            dict(entry, title="Ethereum validator update"),
+            dict(entry, title="Solana insecure URL", url="http://news.example.com/b"),
+        ],
+        now,
+    )
+    assert result == [
+        {
+            "title": entry["title"],
+            "url": entry["url"],
+            "publisher": "news.example.com",
+            "indexed_at": int(now) - 600,
+        }
+    ]
+
+
+def test_media_shadow_pairs_frozen_market_and_keeps_baseline_decision(
+    connect, monkeypatch
+):
+    now = int(time.time())
+    article = {
+        "title": "Bitcoin ETF decision reported",
+        "indexed_at": now - 10,
+        "publisher": "example.com",
+        "url": "https://example.com/btc",
+    }
+    with connect() as db:
+        signal_id = _shadow_signal(db, "BTC_USDT", "media")
+        store.put_cache(db, "market", {"BTC": {"at": now - 8, "daily": "U", "h4": "R"}})
+        store.put_cache(db, "news", {"items": [], "failed": []})
+        store.put_cache(
+            db,
+            advisor_signal_media.CACHE,
+            {
+                "batches": [now - 900],
+                "feeds": {"BTC": [dict(article, retrieved_at=now - 2)]},
+            },
+        )
+    monkeypatch.setenv("UCB_AI_SHADOW_MEDIA", "1")
+    packets = []
+
+    def review(packet):
+        packets.append(packet)
+        if "media-1" in packet["news"]:
+            return "wait", "Нужна реакция цены", ["market-BTC", "media-1"]
+        return "send", "План подтверждён", ["market-BTC"]
+
+    monkeypatch.setattr(advisor_signal_shadow, "review", review)
+    assert advisor_signal_shadow.step(connect) == {"decision": "send"}
+    # A fresh quote after the first review must not leak into its paired comparison.
+    with connect() as db:
+        store.put_cache(db, "market", {"BTC": {"at": now - 1, "daily": "D", "h4": "D"}})
+    assert advisor_signal_media.compare_next(connect, review) == "wait"
+    assert advisor_signal_media.compare_next(connect, review) is None
+    assert packets[0]["news"] == {}
+    assert all(
+        packets[0][key] == packets[1][key] for key in packets[0] if key != "news"
+    )
+    assert packets[1]["news"]["media-1"]["indexed_by"] == advisor_signal_media.DATASET
+    with connect() as db:
+        assert db.execute(
+            "SELECT decision FROM advisor_signal_shadow_reviews WHERE signal_id=%s",
+            (signal_id,),
+        ).fetchone() == ("send",)
+        assert db.execute(
+            "SELECT status FROM signal_lifecycle WHERE signal_id=%s",
+            (signal_id,),
+        ).fetchone() == ("waiting_entry",)
+        result = advisor_signal_shadow.report(db)["media_comparison"]["coins"]["BTC"]
+        assert result["transitions"] == {"send -> wait": 1}
+        assert result["changed"] == 1 and result["cited_media_changes"] == 1
+
+
+def test_media_feed_backs_off_after_throttle(connect, monkeypatch):
+    calls = []
+    latest = int(time.time()) // 900 * 900
+
+    def throttled(batch):
+        calls.append(batch)
+        raise advisor_signal_media.requests.HTTPError(
+            response=SimpleNamespace(status_code=429, headers={"Retry-After": "600"})
+        )
+
+    monkeypatch.setattr(advisor_signal_media, "_latest", lambda: latest)
+    monkeypatch.setattr(advisor_signal_media, "fetch", throttled)
+    assert advisor_signal_media.refresh(connect)["error"] == "http_429"
+    assert advisor_signal_media.refresh(connect) is None
+    assert calls == [latest]
+    with connect() as db:
+        cache = store.cache(db, advisor_signal_media.CACHE, 300)
+        assert cache["retry_after"] > time.time() + 590
+        assert advisor_signal_media.snapshot(db, "BTC", datetime.now(timezone.utc)) == {}
 
 
 def test_topic_limit_blocks_unrelated_requests_and_preserves_trading(

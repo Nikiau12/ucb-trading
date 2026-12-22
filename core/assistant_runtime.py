@@ -16,7 +16,7 @@ from aiogram.types import InlineKeyboardMarkup
 from psycopg_pool import ConnectionPool
 
 from miniapp.advisor import alerts, broker, dialogue, feeds, market, memory, store
-from trading import advisor_signal_shadow
+from trading import advisor_signal_media, advisor_signal_shadow
 
 from .assistant import connect, in_db
 
@@ -390,6 +390,20 @@ async def serve(s):
                 details=details,
             ))
 
+    async def refresh_shadow_media():
+        result = await run(advisor_signal_media.refresh, connect)
+        if result:
+            await run(partial(
+                s.st.record_runtime_health,
+                "advisor_signal_media",
+                success=result["error"] is None,
+                details=result,
+            ))
+
+    async def compare_media():
+        if dialogue.models():
+            await run(advisor_signal_media.compare_next, connect, advisor_signal_shadow.review)
+
     tasks = [
         asyncio.create_task(background(fn, seconds))
         for fn, seconds in [
@@ -405,6 +419,9 @@ async def serve(s):
     ]
     if advisor_signal_shadow.enabled():
         tasks.append(asyncio.create_task(background(review_signals, 10)))
+        if advisor_signal_media.enabled():
+            tasks.append(asyncio.create_task(background(refresh_shadow_media, 12)))
+            tasks.append(asyncio.create_task(background(compare_media, 10)))
     try:
         await asyncio.gather(*tasks)
     finally:
