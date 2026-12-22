@@ -2,7 +2,7 @@ import asyncio
 import json
 import os
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -31,6 +31,7 @@ from miniapp.advisor import (
     topics,
     views,
 )
+from trading import advisor_signal_shadow, group_shadow
 
 
 @pytest.fixture
@@ -1576,6 +1577,167 @@ def memory_ask(connect, q, uid=101, origin="web"):
     dialogue.respond(connect, job)
     with connect() as db:
         return store.recent(db, uid, 1)[0]["answer"]
+
+
+def _shadow_signal(db, symbol, key, *, source="scanner", previous=False):
+    signal_id = db.execute(
+        """INSERT INTO signals(symbol,side,confidence,price,entry,stop,tp1,tp2,
+                               strategy_metadata,source,created_at)
+           VALUES(%s,'SHORT',1,100,98,103,94,90,%s::jsonb,%s,
+                  CASE WHEN %s THEN now()-interval '1 hour' ELSE now() END)
+           RETURNING id""",
+        (
+            symbol,
+            json.dumps({"version": "btc-4h-breakdown-stop-v1", "decision_key": key}),
+            source,
+            previous,
+        ),
+    ).fetchone()[0]
+    db.execute(
+        "INSERT INTO signal_lifecycle(signal_id,entry_expires_at) VALUES(%s,now()+interval '4 hours')",
+        (signal_id,),
+    )
+    return signal_id
+
+
+def test_signal_shadow_rechecks_only_current_automatic_signals(connect, monkeypatch):
+    now = int(time.time())
+    headline = {
+        "title": "Published exchange update",
+        "time": now - 20,
+        "coins": ["BTC"],
+        "source": "official",
+        "scheduled": False,
+        "date_only": False,
+        "official": True,
+        "url": "https://example.com/notice",
+    }
+    with connect() as db:
+        btc = _shadow_signal(db, "BTC_USDT", "btc")
+        _shadow_signal(db, "BTC_USDT", "btc", source="personal_scanner")
+        _shadow_signal(db, "ETH_USDT", "manual", source="manual")
+        _shadow_signal(db, "SOL_USDT", "old", previous=True)
+        _shadow_signal(db, "XMR_USDT", "outside")
+        store.put_cache(
+            db, "market", {"BTC": dict(at=now - 5, daily="D", h4="R", volume=1.2)}
+        )
+        store.put_cache(
+            db,
+            "news",
+            {
+                "items": [
+                    headline,
+                    dict(headline, title="Future item", time=now + 3600),
+                ],
+                "failed": [],
+            },
+        )
+    verdicts = iter(["wait", "send"])
+    packets = []
+    monkeypatch.setenv("OPENAI_API_KEY", "offline")
+
+    def post(url, **options):
+        request = options["json"]
+        assert not request["store"]
+        assert request["text"]["format"]["strict"]
+        packets.append(json.loads(request["input"]))
+        return SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {
+                "status": "completed",
+                "output": [
+                    {
+                        "type": "message",
+                        "content": [
+                            {
+                                "type": "output_text",
+                                "text": json.dumps(
+                                    {
+                                        "decision": next(verdicts),
+                                        "reason": "Проверка",
+                                        "evidence": ["market-BTC", "news-1"],
+                                    }
+                                ),
+                            }
+                        ],
+                    }
+                ],
+            },
+        )
+
+    monkeypatch.setattr(advisor_signal_shadow.requests, "post", post)
+    assert advisor_signal_shadow.step(connect) == {"decision": "wait"}
+    assert advisor_signal_shadow.step(connect) is None
+    with connect() as db:
+        db.execute(
+            "UPDATE advisor_signal_shadow_reviews SET next_check_at=now()-interval '1 second' WHERE signal_id=%s",
+            (btc,),
+        )
+    assert advisor_signal_shadow.step(connect) == {"decision": "send"}
+    assert advisor_signal_shadow.step(connect) is None
+    assert list(packets[0]["news"].values()) == [headline]
+    assert packets[0]["signal"]["prices"]["entry"] == "98"
+    assert packets[0]["market"]["market-BTC"]["daily"] == "D"
+    with connect() as db:
+        assert db.execute(
+            "SELECT decision FROM advisor_signal_shadow_reviews ORDER BY attempt"
+        ).fetchall() == [("wait",), ("send",)]
+        assert db.execute("SELECT count(*) FROM signals").fetchone()[0] == 5
+        assert not db.execute("SELECT 1 FROM user_signal_access").fetchone()
+        assert advisor_signal_shadow.report(db)["overall"]["timely_decisions"] == {
+            "send": 1
+        }
+    assert btc in [
+        r["id"] for r in group_shadow._load_pending(os.environ["DATABASE_URL"], 50)
+    ]
+
+
+def test_signal_shadow_report_excludes_late_approval_and_missing_costs(connect):
+    with connect() as db:
+        first = _shadow_signal(db, "BTC_USDT", "one")
+        second = _shadow_signal(db, "ETH_USDT", "two")
+        third = _shadow_signal(db, "SOL_USDT", "three")
+        fourth = _shadow_signal(db, "BTC_USDT", "four")
+        created = db.execute("SELECT now()").fetchone()[0]
+        entry = created + timedelta(minutes=2)
+        db.execute(
+            """UPDATE signal_lifecycle SET status='stopped',entry_hit_at=%s
+               WHERE signal_id=ANY(%s)""",
+            (entry, [first, second, third, fourth]),
+        )
+        for signal_id, verdict, when in (
+            (first, "wait", entry - timedelta(seconds=10)),
+            (second, "send", entry - timedelta(seconds=6)),
+            (third, "send", entry),
+            (fourth, "skip", entry - timedelta(seconds=5)),
+        ):
+            db.execute(
+                """INSERT INTO advisor_signal_shadow_reviews(signal_id,attempt,decision,decided_at)
+                   VALUES(%s,1,%s,%s)""",
+                (signal_id, verdict, when),
+            )
+        db.execute(
+            """INSERT INTO advisor_signal_shadow_reviews(signal_id,attempt,decision,decided_at)
+               VALUES(%s,2,'send',%s)""",
+            (first, entry + timedelta(seconds=10)),
+        )
+        for signal_id, net in ((first, -1.1), (second, 1.8), (third, 2.4)):
+            db.execute(
+                """INSERT INTO group_shadow_results(signal_id,model_version,strategy_version,
+                       catalog_version,asset_group,side,signal_created_at,lifecycle_updated_at,
+                       lifecycle_status,entered_at,closed_at,outcome,cost_status,net_r)
+                   SELECT signal_id,%s,'fixture','fixture','fixture','short',%s,updated_at,status,
+                       entry_hit_at,entry_hit_at+interval '1 hour','stopped_before_tp1','complete',%s
+                   FROM signal_lifecycle WHERE signal_id=%s""",
+                (group_shadow.MODEL_VERSION, created, net, signal_id),
+            )
+        result = advisor_signal_shadow.report(db)["overall"]
+    assert result["timely_decisions"] == {"wait": 1, "send": 1, "skip": 1, "none": 1}
+    assert result["baseline_all"]["net_r"] == 3.1
+    assert result["baseline_paired"]["net_r"] == 0.7
+    assert result["ai_paired"]["net_r"] == 1.8
+    assert result["net_r_delta"] == 1.1 and result["losing_trades_withheld"] == 1
+    assert result["complete_unpaired"] == 1
 
 
 def test_topic_limit_blocks_unrelated_requests_and_preserves_trading(

@@ -302,8 +302,10 @@ def _load_pending(database_url, limit):
                    l.tp2_hit_at,l.stop_hit_at,l.expired_at,l.updated_at
             FROM signals s JOIN signal_lifecycle l ON l.signal_id=s.id
             LEFT JOIN group_shadow_results r ON r.signal_id=s.id AND r.model_version=%s
-            WHERE s.strategy_metadata->>'version' LIKE 'group-rules-%%'
-              AND s.strategy_metadata->>'group' IS NOT NULL
+            LEFT JOIN advisor_signal_shadow_candidates pilot ON pilot.signal_id=s.id
+            WHERE ((s.strategy_metadata->>'version' LIKE 'group-rules-%%'
+                    AND s.strategy_metadata->>'group' IS NOT NULL)
+                   OR pilot.signal_id IS NOT NULL)
               AND (r.signal_id IS NULL OR r.lifecycle_updated_at < l.updated_at
                    OR (r.retry_after IS NOT NULL AND r.retry_after <= NOW()))
             ORDER BY (r.signal_id IS NOT NULL), s.id LIMIT %s""", (MODEL_VERSION, limit)).fetchall()

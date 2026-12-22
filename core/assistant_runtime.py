@@ -16,6 +16,7 @@ from aiogram.types import InlineKeyboardMarkup
 from psycopg_pool import ConnectionPool
 
 from miniapp.advisor import alerts, broker, dialogue, feeds, market, memory, store
+from trading import advisor_signal_shadow
 
 from .assistant import connect, in_db
 
@@ -368,6 +369,27 @@ async def serve(s):
         await run(refresh_market, s)
         await run(refresh_intraday, s)
 
+    last_shadow_report = 0.0
+
+    async def review_signals():
+        nonlocal last_shadow_report
+        configured = dialogue.models()
+        try:
+            result = await run(advisor_signal_shadow.step, connect) if configured else None
+        except Exception as exc:
+            result = {"decision": "unavailable", "reason": type(exc).__name__}
+        if result is not None or time.monotonic() - last_shadow_report >= 60:
+            last_shadow_report = time.monotonic()
+            details = {"model": advisor_signal_shadow.MODEL, "configured": configured}
+            if result is not None:
+                details.update(result)
+            await run(partial(
+                s.st.record_runtime_health,
+                "advisor_signal_shadow",
+                success=configured and details.get("decision") != "unavailable",
+                details=details,
+            ))
+
     tasks = [
         asyncio.create_task(background(fn, seconds))
         for fn, seconds in [
@@ -381,6 +403,8 @@ async def serve(s):
             (lambda: run(refresh_news), 960),
         ]
     ]
+    if advisor_signal_shadow.enabled():
+        tasks.append(asyncio.create_task(background(review_signals, 10)))
     try:
         await asyncio.gather(*tasks)
     finally:
