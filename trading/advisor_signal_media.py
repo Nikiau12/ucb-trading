@@ -190,7 +190,8 @@ def refresh(connect):
     try:
         if now - cache.get("index_checked_at", 0) >= 120:
             cache.update(latest=_latest(), index_checked_at=now)
-        latest = cache["latest"]
+        # The upstream index can already advertise the next quarter-hour.
+        latest = min(cache["latest"], now // ARCHIVE_INTERVAL * ARCHIVE_INTERVAL)
         if not now - 55 * 60 <= latest <= now:
             raise ValueError("stale_gdelt_index")
         batch = next(
@@ -215,7 +216,7 @@ def refresh(connect):
         if status == 404 and batch is not None:
             # GDELT's index can become visible before its newest object does.
             # Try the previous archive on the next tick and retry this one later.
-            misses[str(batch)] = now + (120 if batch == cache["latest"] else 900)
+            misses[str(batch)] = now + (120 if batch == latest else 900)
             cache.pop("error", None)
             cache.pop("retry_after", None)
         else:
