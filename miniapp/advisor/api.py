@@ -14,6 +14,12 @@ class Ask(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
 
 
+class TradeReview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request_id: UUID
+    trade_ref: str = Field(min_length=1, max_length=120)
+
+
 def build(owner, db, limiter):
     api = APIRouter(prefix="/api/assistant")
 
@@ -74,21 +80,37 @@ def build(owner, db, limiter):
             ) from None
         return {"ok": True}
 
-    @api.post("/ask")
-    def ask(payload: Ask, x_telegram_init_data: str = Header(default="")):
-        uid = identify(x_telegram_init_data, "ask", 12)
+    def submit(init, request_id, text="", *, trade_ref=None):
+        uid = identify(init, "ask", 12)
         with db() as conn:
-            if not store.cache(conn, "capabilities", 300):
+            capabilities = store.cache(conn, "capabilities", 300)
+            if not capabilities or (
+                trade_ref is not None and not capabilities.get("trade_review")
+            ):
                 raise HTTPException(503, "Worker offline")
             try:
                 tid = store.enqueue(
-                    conn, uid, payload.text, "web" + str(payload.request_id), "web"
+                    conn, uid, text, "web" + str(request_id), "web", trade_ref=trade_ref
                 )
+            except LookupError:
+                raise HTTPException(404, "Trade unavailable") from None
             except ValueError as err:
                 raise HTTPException(
                     429 if str(err) == "quota" else 400, "Cannot submit"
                 ) from None
         return {"id": tid}
+
+    @api.post("/ask")
+    def ask(payload: Ask, x_telegram_init_data: str = Header(default="")):
+        return submit(x_telegram_init_data, payload.request_id, payload.text)
+
+    @api.post("/trade-review")
+    def trade_review(
+        payload: TradeReview, x_telegram_init_data: str = Header(default="")
+    ):
+        return submit(
+            x_telegram_init_data, payload.request_id, trade_ref=payload.trade_ref
+        )
 
     @api.get("/answer/{turn_id}")
     def poll(turn_id: int, x_telegram_init_data: str = Header(default="")):

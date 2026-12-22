@@ -28,7 +28,11 @@ def maintain():
         store.put_cache(
             db,
             "capabilities",
-            {"openai": dialogue.models(), "newsapi": bool(os.getenv("NEWSAPI_AI_KEY"))},
+            {
+                "openai": dialogue.models(),
+                "newsapi": bool(os.getenv("NEWSAPI_AI_KEY")),
+                "trade_review": True,
+            },
         )
         store.purge(db)
         try:

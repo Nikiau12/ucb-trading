@@ -25,6 +25,7 @@ _TASKS = {
     "scenario": "Compare the hypothetical scenario with the recorded results. Do not imply the alternative actually happened.",
     "portfolio": "Explain the observed exposure and what the available protection data can establish.",
     "risk": "Focus on the observed risk and any verified gaps in protection.",
+    "trade_review": "Use the trader's experience, style and relevant goal to interpret this position.",
     "stress": "Separate the hypothetical change from actual position risk.",
 }
 

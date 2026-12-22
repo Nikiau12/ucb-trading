@@ -190,9 +190,29 @@ def meter(db, uid, kind, units, limit):
     )
 
 
-def enqueue(db, uid, text, request_id, origin):
+def review_trade(db, uid, p, ref):
+    if not p.account:
+        return None
+    return db.execute(
+        """SELECT r.fields,u.risk_pct,COALESCE(u.language,'ru')
+        FROM advisor_records r
+        JOIN bingx_accounts a ON a.telegram_user_id=r.uid
+        LEFT JOIN user_profiles u ON u.telegram_user_id=r.uid
+        WHERE r.uid=%s AND r.category='trade' AND r.ref=%s""",
+        (uid, ref),
+    ).fetchone()
+
+
+def trade_label(trade):
+    symbol = trade.get("symbol") or f"{trade['coin']}-{trade.get('currency', 'USDT')}"
+    return f"{symbol} {trade['side']}"
+
+
+def enqueue(db, uid, text, request_id, origin, *, trade_ref=None):
     text = text.strip()
-    if not enabled() or not text or len(text) > 2000 or sensitive(text):
+    if not enabled() or (
+        trade_ref is None and (not text or len(text) > 2000 or sensitive(text))
+    ):
         raise ValueError("invalid")
     p, _ = profile(db, uid, True)
     if not p:
@@ -200,10 +220,20 @@ def enqueue(db, uid, text, request_id, origin):
     if memory.enabled(p) and memory.intent(text) == "remember" and memory.unsafe(text):
         raise ValueError("invalid")
     old = db.execute(
-        "SELECT id FROM advisor_turns WHERE uid=%s AND request_id=%s", (uid, request_id)
+        "SELECT id,trade_ref FROM advisor_turns WHERE uid=%s AND request_id=%s",
+        (uid, request_id),
     ).fetchone()
     if old:
+        if old[1] != trade_ref:
+            raise ValueError("request")
         return old[0]
+    if trade_ref is not None:
+        row = review_trade(db, uid, p, trade_ref)
+        if not row:
+            raise LookupError("trade")
+        trade = row[0]
+        closed = datetime.fromtimestamp(trade["closed"], ZoneInfo(p.zone))
+        text = f"Разбери сделку {trade_label(trade)} от {closed:%d.%m.%Y %H:%M} с учётом моего риска на сделку."
     count = db.execute(
         """SELECT count(*) FROM advisor_turns WHERE uid=%s AND
         (finished_at IS NULL OR created_at>now()-interval '1 minute')""",
@@ -212,9 +242,9 @@ def enqueue(db, uid, text, request_id, origin):
     if count >= 8 or not meter(db, uid, "ask", 1, 80):
         raise ValueError("quota")
     return db.execute(
-        """INSERT INTO advisor_turns(uid,question,request_id,origin)
-                         VALUES(%s,%s,%s,%s) RETURNING id""",
-        (uid, text, request_id, origin),
+        """INSERT INTO advisor_turns(uid,question,request_id,origin,trade_ref)
+                         VALUES(%s,%s,%s,%s,%s) RETURNING id""",
+        (uid, text, request_id, origin, trade_ref),
     ).fetchone()[0]
 
 

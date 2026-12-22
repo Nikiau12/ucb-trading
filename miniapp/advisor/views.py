@@ -124,7 +124,7 @@ def dashboard(
                 flows = broker.activity(
                     db, uid, "flow", min(after, now - 8 * market.DAY)
                 )
-                trades = broker.activity(db, uid, "trade", after)
+                trades = broker.activity(db, uid, "trade", after, include_ref=True)
                 movements = [x for x in flows if x["ts"] >= after]
                 report = journal.analyze(
                     trades, movements, p.zone, now, data, events, pause, focus
@@ -154,7 +154,7 @@ def dashboard(
             result["usdc_history_error"] = error
             if updated:
                 report = journal.analyze(
-                    broker.activity(db, uid, "trade", after, "USDC"),
+                    broker.activity(db, uid, "trade", after, "USDC", include_ref=True),
                     broker.activity(db, uid, "flow", after, "USDC"),
                     p.zone,
                     now,

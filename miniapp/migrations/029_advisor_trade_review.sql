@@ -1,0 +1,1 @@
+ALTER TABLE advisor_turns ADD COLUMN IF NOT EXISTS trade_ref TEXT;

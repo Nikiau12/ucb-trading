@@ -274,11 +274,11 @@ def write_records(db, uid, records):
         )
 
 
-def activity(db, uid, cat, after, currency="USDT"):
+def activity(db, uid, cat, after, currency="USDT", *, include_ref=False):
     return [
-        r[0]
-        for r in db.execute(
-            """SELECT fields FROM advisor_records WHERE uid=%s AND
+        dict(fields, review_ref=ref) if include_ref else fields
+        for ref, fields in db.execute(
+            """SELECT ref,fields FROM advisor_records WHERE uid=%s AND
        category=%s AND ts>=%s AND COALESCE(fields->>'currency','USDT')=%s
        ORDER BY ts,ref""",
             (uid, cat, int(after), currency),
