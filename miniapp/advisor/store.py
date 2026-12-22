@@ -194,9 +194,12 @@ def review_trade(db, uid, p, ref):
     if not p.account:
         return None
     return db.execute(
-        """SELECT r.fields,u.risk_pct,COALESCE(u.language,'ru')
+        """SELECT r.fields || CASE WHEN e.fields IS NULL THEN '{}'::jsonb
+                                   ELSE jsonb_build_object('entry_risk',e.fields) END,
+                  u.risk_pct,COALESCE(u.language,'ru')
         FROM advisor_records r
         JOIN bingx_accounts a ON a.telegram_user_id=r.uid
+        LEFT JOIN advisor_records e ON e.uid=r.uid AND e.category='entry_risk' AND e.ref=r.ref
         LEFT JOIN user_profiles u ON u.telegram_user_id=r.uid
         WHERE r.uid=%s AND r.category='trade' AND r.ref=%s""",
         (uid, ref),

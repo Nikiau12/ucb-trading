@@ -8,7 +8,7 @@ from psycopg.types.json import Jsonb
 
 from . import memory, store
 from .market import DAY, at_entry
-from .risk import num, portfolio
+from .risk import num, portfolio, protection, yes
 
 try:
     from ..bingx_account import (
@@ -29,10 +29,11 @@ ORD = "/openApi/swap/v2/trade/openOrders"
 CASH = "/openApi/swap/v2/user/income"
 TRADES = "/openApi/swap/v1/trade/positionHistory"
 FILLS = "/openApi/swap/v2/trade/allFillOrders"
+ASSET_MODE = "/openApi/swap/v1/trade/assetMode"
 
 
 class Reader(BingxAccountClient):
-    PATHS = BingxAccountClient.PATHS | {CASH, TRADES, FILLS}
+    PATHS = BingxAccountClient.PATHS | {CASH, TRADES, FILLS, ASSET_MODE}
 
 
 def rows(raw, key):
@@ -55,25 +56,30 @@ def rows(raw, key):
 
 
 def snapshot(client):
-    wallet = next(
-        x for x in rows(client.get(BAL), "balance") if x.get("asset") == "USDT"
-    )
+    began = time.time()
+    wallets = {x.get("asset"): x for x in rows(client.get(BAL), "balance")}
     positions = rows(client.get(POS, currency="USDT"), "positions")
     try:
         orders = rows(client.get(ORD), "orders") if positions else []
     except AccountUnavailable:
         orders = None
-    result = portfolio(wallet, positions, orders)
+    result = portfolio(wallets["USDT"], positions, orders)
+    raw_usdc = []
     try:
-        result["usdc_positions"] = usdc_positions(client)
+        data = rows(client.get(POS, currency="USDC"), "positions")
+        result["usdc_positions"] = usdc_positions(data)
+        raw_usdc = data
     except (AccountUnavailable, ValueError, TypeError):
         result["usdc_positions"] = None
+    result["_entry_risk"] = entry_risk_snapshots(
+        client, wallets, positions, orders, raw_usdc, began
+    )
     return result
 
 
-def usdc_positions(client):
+def usdc_positions(data):
     positions = []
-    for raw in rows(client.get(POS, currency="USDC"), "positions"):
+    for raw in data:
         symbol = raw.get("symbol", "")
         if not isinstance(symbol, str) or not symbol:
             raise AccountUnavailable("position symbol")
@@ -103,6 +109,79 @@ def usdc_positions(client):
             )
         )
     return positions
+
+
+def entry_risk_snapshots(client, wallets, usdt, usdt_orders, usdc, began):
+    positions = [
+        (currency, raw, abs(qty))
+        for currency, group in (("USDT", usdt), ("USDC", usdc))
+        for raw in group
+        if (qty := num(raw.get("positionAmt")))
+        and re.fullmatch(r"[A-Z0-9]{1,25}-" + currency, raw.get("symbol") or "")
+        and raw.get("positionId")
+    ]
+    if not positions:
+        return {}
+    orders = {"USDT": usdt_orders, "USDC": None}
+    if any(currency == "USDC" for currency, _, _ in positions):
+        try:
+            orders["USDC"] = rows(client.get(ORD, currency="USDC"), "orders")
+        except AccountUnavailable:
+            pass
+    try:
+        mode = client.get(ASSET_MODE)
+        mode = mode.get("assetMode") if isinstance(mode, dict) else None
+    except AccountUnavailable:
+        mode = None
+    observed = time.time()
+    coherent = 0 <= observed - began <= 15
+    records = {}
+    for currency, raw, qty in positions:
+        ident, symbol = str(raw["positionId"]), raw["symbol"]
+        side = raw.get("positionSide")
+        if side == "BOTH":
+            side = "LONG" if num(raw["positionAmt"]) > 0 else "SHORT"
+        entry = num(raw.get("avgPrice"))
+        if side not in ("LONG", "SHORT") or entry is None or entry <= 0:
+            continue
+        eligible = orders[currency]
+        if eligible is not None:
+            # BingX exposes positionID on some order responses. A symbol-level
+            # order without a position ID must be an explicit closing order.
+            eligible = [
+                dict(order, positionId=order_id)
+                for order in eligible
+                if (order_id := order.get("positionId") or order.get("positionID"))
+                or yes(order.get("reduceOnly"))
+                or yes(order.get("closePosition"))
+            ]
+        stop, status = protection(raw, eligible, side, qty)
+        liquidation = num(raw.get("liquidationPrice"))
+        sign = 1 if side == "LONG" else -1
+        if (
+            stop
+            and liquidation
+            and liquidation > 0
+            and (stop - liquidation) * sign <= 0
+        ):
+            stop, status = None, "behind_liquidation"
+        equity = (
+            num(wallets.get(currency, {}).get("equity"))
+            if mode == "singleAssetMode" and coherent
+            else None
+        )
+        records[symbol + ident] = {
+            "at": int(observed),
+            "currency": currency,
+            "side": side,
+            "entry": entry,
+            "qty": qty,
+            "stop": stop if coherent else None,
+            "protection": status if coherent else "unknown",
+            "equity": equity if equity and equity > 0 else None,
+            "mode": mode,
+        }
+    return records
 
 
 def windowed(client, path, start, end, symbol="", depth=0, *, currency="USDT"):
@@ -298,6 +377,7 @@ def update_account(connect, uid):
     reader = Reader(key, secret)
     t = int(time.time())
     snap = snapshot(reader)
+    entry_risk = snap.pop("_entry_risk", {})
     with connect() as db:
         p, ver = store.profile(db, uid, True)
         if epoch != ver or not p.account:
@@ -327,6 +407,20 @@ def update_account(connect, uid):
                VALUES(%s,'first',%s,%s,%s) ON CONFLICT DO NOTHING""",
                 (uid, row["position"], t, Jsonb(info)),
             )
+        if entry_risk:
+            with db.cursor() as cur:
+                cur.executemany(
+                    """INSERT INTO advisor_records(uid,category,ref,ts,fields)
+                    VALUES(%s,'entry_risk',%s,%s,%s)
+                    ON CONFLICT(uid,category,ref) DO UPDATE
+                    SET ts=GREATEST(advisor_records.ts,EXCLUDED.ts),
+                        fields=CASE WHEN (EXCLUDED.fields->>'at')::bigint < (advisor_records.fields->>'at')::bigint
+                        THEN EXCLUDED.fields ELSE advisor_records.fields END""",
+                    [
+                        (uid, ref, data["at"], Jsonb(data))
+                        for ref, data in entry_risk.items()
+                    ],
+                )
         write_records(
             db,
             uid,
