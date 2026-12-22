@@ -1854,7 +1854,7 @@ def test_media_feed_backs_off_after_throttle(connect, monkeypatch):
         )
 
 
-def test_media_feed_falls_back_if_index_leads_archive_publication(connect, monkeypatch):
+def test_media_feed_ignores_future_index_and_falls_back_for_missing_archive(connect, monkeypatch):
     latest = int(time.time()) // 900 * 900
     calls = []
 
@@ -1866,7 +1866,7 @@ def test_media_feed_falls_back_if_index_leads_archive_publication(connect, monke
             )
         return dict.fromkeys(advisor_signal_media.COINS, [])
 
-    monkeypatch.setattr(advisor_signal_media, "_latest", lambda: latest)
+    monkeypatch.setattr(advisor_signal_media, "_latest", lambda: latest + 900)
     monkeypatch.setattr(advisor_signal_media, "fetch", fetch)
     assert advisor_signal_media.refresh(connect)["missing_archive"]
     assert advisor_signal_media.refresh(connect)["batch"] == latest - 900
