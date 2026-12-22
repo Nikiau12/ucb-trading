@@ -297,6 +297,35 @@ def when(sec, p):
     return journal.stamp(sec, p.zone).strftime("%d.%m %H:%M")
 
 
+def trade_text(trade, per_trade, p):
+    currency = trade.get("currency", "USDT")
+    opened, closed = (
+        journal.stamp(trade[key], p.zone).strftime("%d.%m.%Y %H:%M")
+        for key in ("opened", "closed")
+    )
+    lines = [
+        f"BingX · {store.trade_label(trade)}",
+        f"Открыта {opened} · закрыта {closed} · {p.zone}",
+        f"Реализованный PnL · {shown(trade['net'])} {currency}",
+    ]
+    for key, label in (
+        ("entry", "Средняя цена входа"),
+        ("exit", "Средняя цена выхода"),
+    ):
+        if trade.get(key) is not None:
+            lines.append(f"{label} · {shown(trade[key])} {currency}")
+    lines.append(
+        f"Риск на сделку по текущим настройкам · {shown(per_trade).replace('.', ',')}%"
+        if per_trade is not None
+        else "Риск на сделку в настройках аккаунта не указан."
+    )
+    lines.append(
+        "Для проверки риска на момент входа нужны исходный стоп и капитал на момент открытия. "
+        "По реализованному PnL определить этот риск нельзя."
+    )
+    return "\n".join(lines)
+
+
 def _overview_scope(d, p, coin):
     """None means unrestricted. An empty selection of fresh rows stays empty."""
     if coin or not p.watch:
@@ -962,7 +991,16 @@ def explain(
             "When it contains trades, use them and do not ask the user to supply them again. "
             "An empty currency report does not invalidate other currency reports."
         )
-    if kind in ("journal", "scenario") and "USDC" in verified:
+    if kind == "trade_review":
+        instruction += (
+            " Review only the single closed BingX position in verified. Explain what drove the "
+            "observed result using its direction and confirmed entry and exit when available. "
+            "Connect the saved risk per trade to a risk plan. It is a current setting only, "
+            "never evidence of the historic risk or compliance. Do not derive risk at entry "
+            "from the realized PnL, invent a stop, or assume the equity at entry. "
+            "Keep the exact figures, dates and currency amounts in the data card."
+        )
+    if kind in ("journal", "scenario", "trade_review") and "USDC" in verified:
         instruction += (
             " Keep the settlement currency attached to each amount. Never add "
             "USDC amounts to USDT amounts or express one in the other."
@@ -1028,7 +1066,7 @@ def explain(
 
     if _numbers(text) - _numbers(verified):
         raise UnverifiedNumbers("unverified numbers")
-    if kind in ("journal", "scenario") and "USDC" in verified:
+    if kind in ("journal", "scenario", "trade_review") and "USDC" in verified:
         if _settlement_amounts(text) - _settlement_amounts(verified):
             raise UnverifiedNumbers("unverified settlement currency")
     if extract:
@@ -1049,16 +1087,15 @@ def respond(connect, job):
     ident, uid, q, origin, claimed = job
     with connect() as db:
         p, epoch = store.profile(db, uid)
-        if (
-            not p
-            or not db.execute(
-                "SELECT 1 FROM advisor_turns WHERE id=%s AND uid=%s AND claimed_at=%s AND finished_at IS NULL",
-                (ident, uid, claimed),
-            ).fetchone()
-        ):
+        turn = db.execute(
+            "SELECT trade_ref FROM advisor_turns WHERE id=%s AND uid=%s AND claimed_at=%s AND finished_at IS NULL",
+            (ident, uid, claimed),
+        ).fetchone()
+        if not p or turn is None:
             return
+        trade_ref = turn[0]
         prev = []
-        if p.memory:
+        if p.memory and trade_ref is None:
             for turn in store.recent(db, uid, 16, context=True):
                 if not turn["answer"] or turn["id"] >= ident:
                     continue
@@ -1074,7 +1111,8 @@ def respond(connect, job):
                 question = topics.request(turn["question"], followup=bool(prev))
                 if question:
                     prev.append(dict(turn, question=question))
-        q = topics.request(q, followup=bool(prev))
+        if trade_ref is None:
+            q = topics.request(q, followup=bool(prev))
         if q is None:
             _, ver = store.profile(db, uid, True)
             if ver == epoch:
@@ -1085,9 +1123,15 @@ def respond(connect, job):
                     (uid, ident, claimed),
                 )
             return
-        kind, coin, days, pause, number = classify(q, prev)
+        kind, coin, days, pause, number = (
+            ("trade_review", None, 30, 12, None)
+            if trade_ref is not None
+            else classify(q, prev)
+        )
         intent = (
-            memory.intent(q) if kind != "bingx_status" and memory.enabled(p) else None
+            memory.intent(q)
+            if kind not in ("bingx_status", "trade_review") and memory.enabled(p)
+            else None
         )
         if intent == "remember":
             # Do not persist anything if consent changed, the chat was cleared or
@@ -1124,7 +1168,7 @@ def respond(connect, job):
             portrait.candidates(q)
             if memory.enabled(p)
             and not intent
-            and kind not in ("memory", "news", "signal", "bingx_status")
+            and kind not in ("memory", "news", "signal", "bingx_status", "trade_review")
             else []
         )
         analysis_question = q
@@ -1165,23 +1209,38 @@ def respond(connect, job):
                 ):
                     kind, coin, days, pause, number = request
                     analysis_question = tail
-        if kind in _JOURNAL_KINDS and _followup(portrait.routing_text(analysis_question)):
+        if kind in _JOURNAL_KINDS and _followup(
+            portrait.routing_text(analysis_question)
+        ):
             _, prior = _previous_topic(prev, _JOURNAL_KINDS)
             if prior and not re.search(_ALL_TRADES, analysis_question, re.I):
-                filters = (_CURRENCY, _TRADE_SIDE) if kind == "journal" else (_CURRENCY,)
+                filters = (
+                    (_CURRENCY, _TRADE_SIDE) if kind == "journal" else (_CURRENCY,)
+                )
                 for pattern in filters:
                     if not re.search(pattern, analysis_question, re.I):
                         matches = re.findall(pattern, prior["question"], re.I)
                         if matches:
                             analysis_question += " " + " ".join(matches)
         selections = [x for x in candidates if x.kind]
-        d = views.dashboard(db, uid, p, days, pause, coin, number, kind == "signal")
+        if trade_ref is not None:
+            selected = store.review_trade(db, uid, p, trade_ref)
+            d = {"language": selected[2] if selected else "ru"}
+        else:
+            selected = None
+            d = views.dashboard(db, uid, p, days, pause, coin, number, kind == "signal")
         scope = _overview_scope(d, p, coin) if kind == "market" else None
         if kind == "signal" and d.get("signal"):
             number = d["signal"]["id"]
         facts = None
         remembered = {}
-        if kind == "manage":
+        if kind == "trade_review":
+            facts = (
+                trade_text(selected[0], selected[1], p)
+                if selected
+                else "Эта сделка сейчас недоступна в дневнике BingX."
+            )
+        elif kind == "manage":
             facts = "Ничего не сохранил. Удалить отдельную запись или очистить память можно в настройках UCB AI."
         elif memory.enabled(p) and kind not in (
             "memory",
@@ -1299,6 +1358,7 @@ def respond(connect, job):
                 "pnl",
             )
             and not empty_history
+            and (trade_ref is None or selected is not None)
             and scope != ()
         )
         if allowed:

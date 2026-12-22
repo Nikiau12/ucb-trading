@@ -1,6 +1,7 @@
 /* No personal data or credential storage in the browser. */
 window.ucbAdvisor=(()=>{
   let editing=false, version=0, draft='';
+  let review=null;
   function prefill(q){draft=q}
   let period=30, focus='', journalCurrency='';
   const request=(suffix='',options={})=>api('/api/assistant'+suffix,options);
@@ -360,10 +361,10 @@ window.ucbAdvisor=(()=>{
       else sub(report,'История '+currency+'-фьючерсов ещё загружается.');
       return;
     }
-    renderJournal(root,report,r,currency,p);
+    renderJournal(root,report,r,currency,p,d.capabilities.trade_review);
   }
 
-  function renderJournal(root,report,r,currency,p){
+  function renderJournal(root,report,r,currency,p,canReview){
     sub(report,date(r.since,p.zone)+' — '+date(r.updated,p.zone));
     if(r.partial)el(report,'p','ua-danger','История неполная. Показана доступная часть.');
     const empty=r.stats.count===0;
@@ -422,6 +423,11 @@ window.ucbAdvisor=(()=>{
       row(item,'Вход / выход',num(x.entry)+' / '+num(x.exit));
       row(item,'Рынок при входе',phases[x.phase]);
       sub(item,x.source||'Связь с сигналом не подтверждена');
+      if(canReview&&x.review_ref)action(el(item,'div','ua-actions'),'Разобрать в UCB AI',()=>{
+        const symbol=x.symbol||x.coin+'-'+currency;
+        review={ref:x.review_ref,question:`Разбери сделку ${symbol} ${x.side}, закрытую ${date(x.closed,p.zone)}, с учётом моего риска.`};
+        showView('assistant');
+      });
     }
     hydrateCoinIcons(list);
   }
@@ -432,7 +438,7 @@ window.ucbAdvisor=(()=>{
     unmountChat=null;
   }
 
-  function conversation(root,d){
+  function conversation(root,d,tradeReview){
     if(!d.settings){
       header(root,'Ассистент','UCB AI','Настройки',()=>settings(root,d));
       const start=el(root,'div','ua-ask');
@@ -529,13 +535,19 @@ window.ucbAdvisor=(()=>{
       }
       out.textContent='Запрос ещё обрабатывается. Открой вкладку позже.';
     }
-    async function waitForReply(out,q,id){
+    async function waitForReply(out,q,id,tradeRef){
       pending++;sync();
       try{
-        if(id==null)id=(await request('/ask',{method:'POST',body:JSON.stringify({text:q,request_id:crypto.randomUUID()})})).id;
+        if(id==null){
+          const request_id=crypto.randomUUID();
+          const payload=tradeRef?{trade_ref:tradeRef,request_id}:{text:q,request_id};
+          id=(await request(tradeRef?'/trade-review':'/ask',{method:'POST',body:JSON.stringify(payload)})).id;
+        }
         await answer(out,id);
       }catch{
-        out.textContent=id==null?'Не удалось принять вопрос. Проверь лимит и подключение. Не отправляй ключи.':'Не удалось загрузить ответ. Обнови чат.';
+        if(id!=null)out.textContent='Не удалось загрузить ответ. Обнови чат.';
+        else if(tradeRef)out.textContent='Не удалось отправить сделку на разбор. Открой её в дневнике и попробуй ещё раз.';
+        else out.textContent='Не удалось принять вопрос. Проверь лимит и подключение. Не отправляй ключи.';
       }finally{
         pending--;sync();
         if(follow&&out.isConnected)bottom();
@@ -563,12 +575,17 @@ window.ucbAdvisor=(()=>{
       const out=turn(x.question,x.answer);
       if(!x.answer&&x.id)waitForReply(out,x.question,x.id);
     }
-    if(!d.turns.length)el(dialog,'h2','ua-empty','Что разберём?');
+    if(tradeReview){
+      const {question,ref}=tradeReview;
+      waitForReply(turn(question),question,null,ref);
+    }else if(!d.turns.length)el(dialog,'h2','ua-empty','Что разберём?');
     layout();sync();
   }
 
   async function open(name,keepFilters=false){
     leaveChat();
+    const tradeReview=name==='assistant'?review:null;
+    review=null;
     const id=++version, root=document.getElementById(name==='diary'?'diary':'advisor');
     const prefs=editing;editing=false;
     const filters=keepFilters&&root.querySelector('.ua-filters');
@@ -585,14 +602,14 @@ window.ucbAdvisor=(()=>{
       root.replaceChildren();
       if(prefs)settings(root,data);
       else if(name==='diary')trading(root,data);
-      else conversation(root,data);
+      else conversation(root,data,tradeReview);
       const next=filters&&root.querySelector('.ua-filters');
       if(next&&root.classList.contains('active'))window.scrollBy(0,next.getBoundingClientRect().top-top);
     }catch{
       if(id!==version)return;
       root.replaceChildren();const error=box(root,'Данные пока недоступны');
       sub(error,'Проверь соединение или открой приложение заново из Telegram.');
-      action(error,'Повторить',()=>open(name));
+      action(error,'Повторить',()=>{review=tradeReview;open(name)});
     }
   }
   return {open,configure,prefill,leaveChat};

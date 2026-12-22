@@ -1562,6 +1562,99 @@ def test_profile_questions_with_empty_journal(connect, monkeypatch):
         assert not db.execute("SELECT 1 FROM advisor_meter WHERE kind='llm'").fetchone()
 
 
+def test_journal_review_uses_one_owned_trade_and_current_risk(connect, monkeypatch):
+    monkeypatch.setattr(app, "telegram_user", lambda value: {"id": int(value)})
+    monkeypatch.setenv("OPENAI_API_KEY", "offline-test")
+    closed = int(time.time()) - 7 * 86400
+    trade = dict(
+        id="123",
+        symbol="BTC-USDC",
+        coin="BTC",
+        side="LONG",
+        currency="USDC",
+        opened=closed - 86400,
+        closed=closed,
+        ts=closed,
+        entry=46000,
+        exit=45000,
+        net=-3.2061,
+    )
+    with connect() as db:
+        fixture_view(db)
+        fixture_view(db, 102)
+        store.save(
+            db,
+            101,
+            store.Preferences(account=True, external=True, trading="среднесрочная"),
+        )
+        store.put_cache(db, "capabilities", {"openai": True, "trade_review": True})
+        db.execute(
+            """INSERT INTO advisor_usdc_history(uid,history_at,history_from) VALUES
+            (101,now(),now()-interval '30 days')"""
+        )
+        for uid, ref, item in (
+            (101, "BTC-USDC123", trade),
+            (101, "BTC-USDC456", dict(trade, id="456", net=-8.7654)),
+            (
+                101,
+                "BTC-USDT123",
+                dict(trade, currency="USDT", symbol="BTC-USDT", net=-9.8765),
+            ),
+            (102, "BTC-USDC789", dict(trade, id="789", net=-6.5432)),
+        ):
+            db.execute(
+                "INSERT INTO advisor_records(uid,category,ref,ts,fields) VALUES(%s,'trade',%s,%s,%s::jsonb)",
+                (uid, ref, closed, json.dumps(item)),
+            )
+
+    def explain(question, facts, prev, p, language, deep, kind, *_):
+        assert "BTC-USDC LONG" in question and not prev
+        assert kind == "trade_review" and p.trading == "среднесрочная"
+        assert "-3.2061 USDC" in facts and "1,5%" in facts
+        assert all(
+            value not in facts for value in ("-8.7654", "-9.8765", "-6.5432", "USDT")
+        )
+        assert "исходный стоп и капитал" in facts
+        return (
+            "Лонг закрылся ниже входа. Для проверки риска нужен план на момент входа.",
+            "test-ai",
+        )
+
+    monkeypatch.setattr(dialogue, "explain", explain)
+    with TestClient(app.app) as client:
+        headers = {"X-Telegram-Init-Data": "101"}
+        other = {"X-Telegram-Init-Data": "102"}
+        api = "/api/assistant"
+        trades = client.get(api, headers=headers).json()["journal_usdc"]["trades"]
+        ref = next(row["review_ref"] for row in trades if row["id"] == "123")
+        review = {"request_id": str(uuid4()), "trade_ref": ref}
+        assert (
+            client.post(api + "/trade-review", headers=other, json=review).status_code
+            == 404
+        )
+        result = client.post(api + "/trade-review", headers=headers, json=review)
+        assert result.is_success
+        turn = result.json()["id"]
+        assert (
+            client.post(api + "/trade-review", headers=headers, json=review).json()[
+                "id"
+            ]
+            == turn
+        )
+        with connect() as db:
+            db.execute(
+                "UPDATE user_profiles SET risk_pct=1.5 WHERE telegram_user_id=101"
+            )
+            job = store.claim(db)
+        dialogue.respond(connect, job)
+        path = f"{api}/answer/{turn}"
+        assert client.get(path, headers=other).status_code == 404
+        reply = client.get(path, headers=headers).json()
+        assert reply["model"] == "test-ai"
+        assert "Риск на сделку по текущим настройкам · 1,5%" in reply["answer"]
+        assert "-3.2061 USDC" in reply["answer"]
+
+
 def test_missing_personal_settings_are_not_inferred():
     q = "Моя цель, стиль торговли и риск на одну сделку"
     kind, coin, *_ = dialogue.classify(q)
