@@ -1849,7 +1849,33 @@ def test_media_feed_backs_off_after_throttle(connect, monkeypatch):
     with connect() as db:
         cache = store.cache(db, advisor_signal_media.CACHE, 300)
         assert cache["retry_after"] > time.time() + 590
-        assert advisor_signal_media.snapshot(db, "BTC", datetime.now(timezone.utc)) == {}
+        assert (
+            advisor_signal_media.snapshot(db, "BTC", datetime.now(timezone.utc)) == {}
+        )
+
+
+def test_media_feed_falls_back_if_index_leads_archive_publication(connect, monkeypatch):
+    latest = int(time.time()) // 900 * 900
+    calls = []
+
+    def fetch(batch):
+        calls.append(batch)
+        if batch == latest:
+            raise advisor_signal_media.requests.HTTPError(
+                response=SimpleNamespace(status_code=404, headers={})
+            )
+        return dict.fromkeys(advisor_signal_media.COINS, [])
+
+    monkeypatch.setattr(advisor_signal_media, "_latest", lambda: latest)
+    monkeypatch.setattr(advisor_signal_media, "fetch", fetch)
+    assert advisor_signal_media.refresh(connect)["missing_archive"]
+    assert advisor_signal_media.refresh(connect)["batch"] == latest - 900
+    assert calls == [latest, latest - 900]
+    with connect() as db:
+        cache = store.cache(db, advisor_signal_media.CACHE, 300)
+        assert cache["batches"] == [latest - 900]
+        assert cache["missing_batches"][str(latest)] > time.time()
+        assert not cache.get("retry_after")
 
 
 def test_topic_limit_blocks_unrelated_requests_and_preserves_trading(

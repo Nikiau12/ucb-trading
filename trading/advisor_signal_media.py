@@ -181,9 +181,11 @@ def refresh(connect):
     if cache.get("retry_after", 0) > now:
         return None
     downloaded = {batch for batch in cache["batches"] if batch >= now - DAY}
-    missing = {
-        batch for batch in cache.get("missing_batches", []) if batch >= now - DAY
-    }
+    misses = cache.get("missing_batches", {})
+    if isinstance(misses, list):
+        misses = {str(batch): now + 300 for batch in misses}
+    misses = {key: expires for key, expires in misses.items() if expires > now}
+    excluded = downloaded | {int(key) for key in misses}
     batch = None
     try:
         if now - cache.get("index_checked_at", 0) >= 120:
@@ -195,7 +197,7 @@ def refresh(connect):
             (
                 latest - i * ARCHIVE_INTERVAL
                 for i in range(BACKFILL_BATCHES)
-                if latest - i * ARCHIVE_INTERVAL not in downloaded | missing
+                if latest - i * ARCHIVE_INTERVAL not in excluded
             ),
             None,
         )
@@ -210,9 +212,12 @@ def refresh(connect):
         retry = response.headers.get("Retry-After", "") if response is not None else ""
         delay = max(300, int(retry)) if retry.isdigit() else 300
         status = getattr(response, "status_code", None)
-        if status == 404 and batch is not None and batch < cache["latest"]:
-            missing.add(batch)
-            cache["missing_batches"] = sorted(missing)
+        if status == 404 and batch is not None:
+            # GDELT's index can become visible before its newest object does.
+            # Try the previous archive on the next tick and retry this one later.
+            misses[str(batch)] = now + (120 if batch == cache["latest"] else 900)
+            cache.pop("error", None)
+            cache.pop("retry_after", None)
         else:
             cache.update(
                 error=f"http_{status}"
@@ -245,8 +250,14 @@ def refresh(connect):
         cache.pop("error", None)
         cache.pop("retry_after", None)
     with connect() as db:
+        cache["missing_batches"] = misses
         store.put_cache(db, CACHE, cache)
-    return {"batch": batch, "error": cache.get("error"), **coverage(cache)}
+    return {
+        "batch": batch,
+        "error": cache.get("error"),
+        "missing_archive": batch is not None and str(batch) in misses,
+        **coverage(cache),
+    }
 
 
 def snapshot(db, coin, observed_at):
