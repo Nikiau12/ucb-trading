@@ -18,6 +18,11 @@ def yes(value):
     return str(value).lower() in ("1", "true")
 
 
+def stop_loss_amount(entry, stop, qty, side):
+    sign = 1 if side == "LONG" else -1
+    return max(0, (entry - stop) * qty * sign)
+
+
 def protection(p, orders, side, qty):
     if orders is None:
         return None, "unknown"
@@ -96,7 +101,7 @@ def portfolio(wallet, positions, orders, previous=None):
             price, status = None, "behind_liquidation"
         if price and mark and (mark - price) * sign <= 0:
             price, status = None, "check"
-        risk = max(0, (entry - price) * qty * sign) if price else None
+        risk = stop_loss_amount(entry, price, qty, side) if price else None
         gap = (
             round(sign * (mark - liquidation) / mark * 100, 3)
             if mark and liquidation and liquidation > 0

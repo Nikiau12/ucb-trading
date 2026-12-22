@@ -8,7 +8,7 @@ from decimal import Decimal
 
 import requests
 
-from . import journal, memory, personal, portrait, store, topics, views
+from . import journal, memory, personal, portrait, risk, store, topics, views
 from .feeds import ALIASES
 from .market import LABEL
 
@@ -297,6 +297,72 @@ def when(sec, p):
     return journal.stamp(sec, p.zone).strftime("%d.%m %H:%M")
 
 
+def trade_entry_risk_text(trade, per_trade, p):
+    sample = trade.get("entry_risk")
+    currency = trade.get("currency", "USDT")
+    if (
+        not sample
+        or sample["currency"] != currency
+        or sample["side"] != trade["side"]
+        or not trade["opened"]
+        <= sample["at"]
+        <= min(trade["opened"] + 120, trade["closed"])
+    ):
+        return (
+            "В первые две минуты после открытия нет сохранённого снимка. "
+            "Для проверки риска на момент входа нужны исходный стоп и капитал на момент открытия. "
+            "По реализованному PnL определить этот риск нельзя."
+        )
+    delta = sample["at"] - trade["opened"]
+    observed = journal.stamp(sample["at"], p.zone).strftime("%d.%m.%Y %H:%M:%S")
+    lines = [
+        f"Первый снимок BingX · {observed} · через {delta} сек. после открытия",
+        f"Позиция на снимке · {shown(sample['qty'])} {trade['coin']} по {shown(sample['entry'])} {currency}",
+    ]
+    equity = sample["equity"]
+    if equity is not None:
+        lines.append(
+            f"Капитал фьючерсного счёта на снимке · {shown(equity)} {currency}"
+        )
+    elif sample.get("mode") == "multiAssetsMode":
+        lines.append(
+            "Мультивалютная маржа. Общий капитал в валюте сделки не подтверждён."
+        )
+    else:
+        lines.append("Капитал фьючерсного счёта на снимке недоступен.")
+    stop = sample["stop"]
+    if stop is None:
+        lines.append(
+            "На снимке нет подтверждённого стопа на весь объём. Риск и сравнение с лимитом недоступны."
+        )
+        return "\n".join(lines)
+    lines.append(f"Стоп на снимке · {shown(stop)} {currency}")
+    amount = risk.stop_loss_amount(
+        Decimal(str(sample["entry"])),
+        Decimal(str(stop)),
+        Decimal(str(sample["qty"])),
+        sample["side"],
+    )
+    lines.append(
+        f"Расчётный убыток до стопа · {shown(amount)} {currency} без комиссий, фандинга и проскальзывания."
+    )
+    if equity is not None:
+        pct = amount * 100 / Decimal(str(equity))
+        comparison = ""
+        if per_trade is not None:
+            comparison = (
+                " · выше текущего лимита"
+                if pct > Decimal(str(per_trade))
+                else " · в пределах текущего лимита"
+            )
+        lines.append(
+            f"Риск по первому снимку · {shown(pct).replace('.', ',')}%{comparison}"
+        )
+    else:
+        lines.append("Долю капитала и сравнение с лимитом вычислить нельзя.")
+    return "\n".join(lines)
+
+
 def trade_text(trade, per_trade, p):
     currency = trade.get("currency", "USDT")
     opened, closed = (
@@ -319,10 +385,7 @@ def trade_text(trade, per_trade, p):
         if per_trade is not None
         else "Риск на сделку в настройках аккаунта не указан."
     )
-    lines.append(
-        "Для проверки риска на момент входа нужны исходный стоп и капитал на момент открытия. "
-        "По реализованному PnL определить этот риск нельзя."
-    )
+    lines.append(trade_entry_risk_text(trade, per_trade, p))
     return "\n".join(lines)
 
 
@@ -995,10 +1058,11 @@ def explain(
         instruction += (
             " Review only the single closed BingX position in verified. Explain what drove the "
             "observed result using its direction and confirmed entry and exit when available. "
-            "Connect the saved risk per trade to a risk plan. It is a current setting only, "
-            "never evidence of the historic risk or compliance. Do not derive risk at entry "
-            "from the realized PnL, invent a stop, or assume the equity at entry. "
-            "Keep the exact figures, dates and currency amounts in the data card."
+            "If verified includes a risk calculation and comparison, explain their meaning using "
+            "the first snapshot after opening and the current per-trade limit. Do not call the snapshot "
+            "exactly simultaneous with the fill or imply the current limit was set when the trade opened. "
+            "If inputs were missing, explain that gap. Never derive risk from the realized PnL. "
+            "Keep the figures, dates and currency amounts in the data card."
         )
     if kind in ("journal", "scenario", "trade_review") and "USDC" in verified:
         instruction += (

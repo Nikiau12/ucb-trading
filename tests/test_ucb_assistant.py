@@ -488,6 +488,8 @@ def test_trading_currency_is_inferred_from_positions_and_history(
             return [position] if open_usdt else []
         if path == broker.ORD:
             return []
+        if path == broker.ASSET_MODE:
+            return {"assetMode": "singleAssetMode"}
         if path == broker.CASH:
             return None
         if path in (broker.TRADES, broker.FILLS):
@@ -565,6 +567,8 @@ def test_account_import_replay_and_stale(connect, monkeypatch, position, order):
             return [position]
         if path == broker.ORD:
             return dict(orders=[order])
+        if path == broker.ASSET_MODE:
+            return {"assetMode": "singleAssetMode"}
         if path == broker.CASH:
             if params["endTime"] < 1000 * (now - 100):
                 return None
@@ -1653,6 +1657,152 @@ def test_journal_review_uses_one_owned_trade_and_current_risk(connect, monkeypat
         assert reply["model"] == "test-ai"
         assert "Риск на сделку по текущим настройкам · 1,5%" in reply["answer"]
         assert "-3.2061 USDC" in reply["answer"]
+
+
+def test_entry_risk_survives_updates_and_uses_current_limit(connect, monkeypatch):
+    started = int(time.time())
+    now = started + 10
+    equity, stop_usdt, stop_usdc = "500", "95", "105"
+    monkeypatch.setattr(broker, "time", SimpleNamespace(time=lambda: now))
+
+    def read(_, path, **params):
+        currency = params.get("currency", "USDT")
+        symbol, side = (
+            ("BTC-USDC", "SHORT") if currency == "USDC" else ("BTC-USDT", "LONG")
+        )
+        if path == broker.BAL:
+            return [
+                dict(asset=c, balance="900", equity=equity) for c in ("USDT", "USDC")
+            ]
+        if path == broker.POS:
+            return [
+                dict(
+                    symbol=symbol,
+                    positionSide=side,
+                    positionId="123",
+                    avgPrice="100",
+                    positionAmt="2",
+                    markPrice="100",
+                )
+            ]
+        if path == broker.ORD:
+            return [
+                dict(
+                    symbol=symbol,
+                    positionID=ident,
+                    positionSide=side,
+                    side="BUY" if side == "SHORT" else "SELL",
+                    type="STOP_MARKET",
+                    status="NEW",
+                    origQty="2",
+                    stopPrice=stop_usdc if currency == "USDC" else stop_usdt,
+                )
+                for ident in ("999", "123")
+            ]
+        if path == broker.ASSET_MODE:
+            return {"assetMode": "singleAssetMode"}
+        if path == broker.CASH:
+            return (
+                [
+                    dict(
+                        asset=currency,
+                        symbol=symbol,
+                        income="-1",
+                        incomeType="REALIZED_PNL",
+                        time=(started + 100) * 1000,
+                        tranId="close",
+                    )
+                ]
+                if now >= started + 100
+                else None
+            )
+        if path == broker.TRADES:
+            if now < started + 100:
+                return []
+            return [
+                dict(
+                    positionId="123",
+                    symbol=symbol,
+                    positionSide=side,
+                    avgPrice="100",
+                    openTime=started * 1000,
+                    updateTime=(started + 100) * 1000,
+                    netProfit="-1",
+                )
+            ]
+        assert path == broker.FILLS
+        return []
+
+    monkeypatch.setattr(broker.Reader, "get", read)
+    with connect() as db:
+        fixture_view(db)
+    broker.update_account(connect, 101)
+    now, equity, stop_usdt, stop_usdc = started + 150, "1000", "99", "101"
+    broker.update_account(connect, 101)
+
+    with connect() as db:
+        db.execute("UPDATE user_profiles SET risk_pct=2 WHERE telegram_user_id=101")
+        p, _ = store.profile(db, 101)
+        trade = store.review_trade(db, 101, p, "BTC-USDC123")[0]
+        assert trade["entry_risk"]["at"] == started + 10
+        assert trade["entry_risk"]["equity"] == 500
+        assert trade["entry_risk"]["stop"] == 105
+        assert (
+            store.review_trade(db, 101, p, "BTC-USDT123")[0]["entry_risk"]["stop"] == 95
+        )
+        store.enqueue(db, 101, "", str(uuid4()), "web", trade_ref="BTC-USDC123")
+        job = store.claim(db)
+    dialogue.respond(connect, job)
+    with connect() as db:
+        reply = store.recent(db, 101, 1)[0]["answer"]
+        assert "Капитал фьючерсного счёта на снимке · 500 USDC" in reply
+        assert "Расчётный убыток до стопа · 10 USDC" in reply
+        assert "Риск по первому снимку · 2% · в пределах текущего лимита" in reply
+        db.execute("UPDATE user_profiles SET risk_pct=1 WHERE telegram_user_id=101")
+        store.enqueue(db, 101, "", str(uuid4()), "web", trade_ref="BTC-USDC123")
+        job = store.claim(db)
+    dialogue.respond(connect, job)
+    with connect() as db:
+        assert (
+            "Риск по первому снимку · 2% · выше текущего лимита"
+            in store.recent(db, 101, 1)[0]["answer"]
+        )
+
+
+@pytest.mark.parametrize(
+    "updates,expected",
+    [
+        ({"at": 221}, "нет сохранённого снимка"),
+        ({"at": 99}, "нет сохранённого снимка"),
+        ({"stop": None}, "нет подтверждённого стопа на весь объём"),
+        (
+            {"mode": "multiAssetsMode", "equity": None},
+            "Общий капитал в валюте сделки не подтверждён",
+        ),
+    ],
+)
+def test_review_does_not_compare_unverified_risk(updates, expected):
+    sample = dict(
+        at=110,
+        currency="USDT",
+        side="LONG",
+        entry=100,
+        stop=95,
+        qty=2,
+        equity=500,
+        mode="singleAssetMode",
+    )
+    trade = dict(
+        coin="BTC",
+        side="LONG",
+        opened=100,
+        closed=1000,
+        net=-1,
+        entry_risk=dict(sample, **updates),
+    )
+    answer = dialogue.trade_text(trade, 1, store.Preferences())
+    assert expected in answer
+    assert "Риск по первому снимку" not in answer
 
 
 def test_missing_personal_settings_are_not_inferred():
