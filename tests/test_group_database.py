@@ -34,7 +34,7 @@ def database(monkeypatch):
         with psycopg.connect(scoped) as conn:
             conn.execute("CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, applied_at TIMESTAMPTZ DEFAULT NOW())")
             for path in sorted(schema.MIGRATIONS_DIR.glob("*.sql")):
-                if path.name.startswith(("012_", "018_", "019_", "027_")):
+                if path.name.startswith(("012_", "018_", "019_", "027_", "028_")):
                     # The scanner indexes and AI candidate view depend on strategy_metadata.
                     # Apply them in order after seeding a pre-metadata trade.
                     continue
