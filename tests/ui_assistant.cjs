@@ -141,6 +141,7 @@ const init=new URLSearchParams(data).toString();
    const large=params.get('days')==='90';
    const pos={coin:'BTC',side:'LONG',unreal:large?1234567.012345:2.35,qty:0.005,entry:46000,stop:45800,loss:1,liquidation_gap:17.3};
    return route.fulfill({json:{active:true,settings:{zone:'UTC'},coins:['BTC','ETH'],account_at:ts,
+     capabilities:{trade_review:true},
      trading_currencies:['USDC'],usdc_positions:[{coin:'ETH',symbol:'ETH-USDC',currency:'USDC',side:'LONG',unreal:1.25,qty:0.1,entry:1500}],
      portfolio:{balance:large?12345678.123456:100,equity:large?13580245.135801:102.35,available:89.15,risk_pct:large?null:1,positions:usdcOnly?[]:[pos]},alert:{},
      curve:[100,100.36,99.45,100.07,101.22,100.54,100.96,100.15,100.62,101.48,101.24,102.08,101.7,102.35]
@@ -151,7 +152,7 @@ const init=new URLSearchParams(data).toString();
      journal_usdc:{currency:'USDC',since:ts-86400*Number(params.get('days')),updated:ts,
        stats:{count:1,net:2.5,drawdown:0,wins:1,loss_streak:0,win_rate:100,expectancy:2.5},
        wallet:{net:2.5},days:{},scenario:{skipped:0,wins:1,net:2.5,drawdown:0},observations:[],groups:{},
-       trades:[{id:'02',coin:'BTC',symbol:'BTC-USDC',currency:'USDC',side:'LONG',opened:ts-7200,closed:ts-3600,entry:45000,exit:45500,net:2.5,phase:'R'}]}}});
+       trades:[{id:'02',review_ref:'BTC-USDC02',coin:'BTC',symbol:'BTC-USDC',currency:'USDC',side:'LONG',opened:ts-7200,closed:ts-3600,entry:45000,exit:45500,net:2.5,phase:'R'}]}}});
  });
  await page.getByText('Обновить',{exact:true}).filter({visible:true}).first().click();
  await page.locator('#diary svg').waitFor();
@@ -188,7 +189,21 @@ const init=new URLSearchParams(data).toString();
  await diary.getByText('Просадка, USDT',{exact:true}).first().waitFor();
  await page.getByText('Если пропускать повторные входы').click();
  await check('ua-scenario');
- await page.locator('[data-target="assistant"]').click();
+ let reviewRequests=0;
+ await page.route('**/api/assistant/trade-review',r=>{
+   assert.equal(r.request().method(),'POST');
+   assert.equal(r.request().postDataJSON().trade_ref,'BTC-USDC02');
+   reviewRequests++;
+   return r.fulfill({json:{id:66}});
+ });
+ await page.route('**/api/assistant/answer/66',r=>r.fulfill({json:{answer:'Риск по первому снимку · 1%'}}));
+ await diary.getByRole('button',{name:'USDC',exact:true}).click();
+ await diary.locator('summary').filter({hasText:'BTC-USDC'}).click();
+ await diary.getByRole('button',{name:'Разобрать в UCB AI'}).click();
+ await history.getByText(/Риск по первому снимку · 1%/).waitFor();
+ assert.equal(reviewRequests,1);
+ await page.unroute('**/api/assistant/trade-review');
+ await page.unroute('**/api/assistant/answer/66');
  await page.getByText('Настройки',{exact:true}).first().click();
  assert.equal(await page.locator('[name="goal"]').inputValue(),goal);
  assert.deepEqual(await watched(),['BTC','SOL']);
