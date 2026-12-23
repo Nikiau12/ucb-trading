@@ -361,7 +361,7 @@ window.ucbAdvisor=(()=>{
       else sub(report,'История '+currency+'-фьючерсов ещё загружается.');
       return;
     }
-    renderJournal(root,report,r,currency,p,d.capabilities.trade_review);
+    renderJournal(root,report,r,currency,p,d.capabilities?.trade_review);
   }
 
   function renderJournal(root,report,r,currency,p,canReview){
