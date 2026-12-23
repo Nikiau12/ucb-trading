@@ -10,12 +10,22 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 
 import aiohttp
+import requests
 from aiogram.exceptions import TelegramForbiddenError
 from aiogram.types import InlineKeyboardButton as Button
 from aiogram.types import InlineKeyboardMarkup
 from psycopg_pool import ConnectionPool
 
-from miniapp.advisor import alerts, broker, dialogue, feeds, market, memory, store
+from miniapp.advisor import (
+    alerts,
+    briefing,
+    broker,
+    dialogue,
+    feeds,
+    market,
+    memory,
+    store,
+)
 from trading import advisor_signal_media, advisor_signal_shadow
 
 from .assistant import connect, in_db
@@ -77,6 +87,14 @@ def refresh_news():
             log.warning("source unavailable %s %s", name, type(e).__name__)
     with connect() as db:
         store.put_cache(db, "news", dict(items=items, failed=failed))
+        refresh_bea = store.cache(db, "briefing_bea", 7200) is None
+    if refresh_bea:
+        try:
+            calendar = briefing.bea_calendar()
+            with connect() as db:
+                store.put_cache(db, "briefing_bea", calendar)
+        except (KeyError, TypeError, ValueError, requests.RequestException) as exc:
+            log.warning("morning calendar unavailable %s", type(exc).__name__)
 
 
 def refresh_intraday(s):
@@ -129,9 +147,12 @@ def targets(db):
     ]
 
 
-def deliverable(db):
+def deliverable(db, morning=False):
     # One sender per bot process. Lease an outbound answer before the network call.
-    a = db.execute("""UPDATE advisor_turns SET send_after=now()+interval '60 seconds',attempts=attempts+1
+    a = (
+        None
+        if morning
+        else db.execute("""UPDATE advisor_turns SET send_after=now()+interval '60 seconds',attempts=attempts+1
         WHERE id=(SELECT t.id FROM advisor_turns t WHERE origin IN ('telegram','voice') AND finished_at IS NOT NULL
         AND delivered_at IS NULL AND finished_at>now()-interval '10 minutes' AND attempts<3 AND send_after<=now()
         AND NOT EXISTS (SELECT 1 FROM advisor_turns older WHERE older.uid=t.uid AND older.id<t.id
@@ -139,16 +160,21 @@ def deliverable(db):
             AND older.finished_at>now()-interval '10 minutes' AND older.attempts<3)
         ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1)
         RETURNING id,uid,answer,kind,origin,question""").fetchone()
+    )
     if a:
         return a
-    row = db.execute("""UPDATE advisor_events SET attempts=attempts+1,next_try=now()+interval '60 seconds'
+    row = db.execute(
+        """UPDATE advisor_events SET attempts=attempts+1,next_try=now()+interval '60 seconds'
         WHERE id=(SELECT id FROM advisor_events WHERE sent IS NULL AND expires>now() AND attempts<3
-        AND next_try<=now() ORDER BY (kind='critical') DESC,id FOR UPDATE SKIP LOCKED LIMIT 1)
-        RETURNING id,uid,body,kind""").fetchone()
+        AND next_try<=now() AND (morning_context IS NOT NULL)=%s
+        ORDER BY (kind='critical') DESC,id FOR UPDATE SKIP LOCKED LIMIT 1)
+        RETURNING id,uid,body,kind,morning_context""",
+        (morning,),
+    ).fetchone()
     if row:
         p, _ = store.profile(db, row[1])
         if p and alerts.allowed(p, row[3], dialogue.journal.stamp(time.time(), p.zone)):
-            return (*row, "event", None)
+            return (*row[:4], "event", row[4])
 
 
 def can_deliver(db, uid, ident, event):
@@ -179,6 +205,10 @@ async def route_update(s, row, run):
         return
     if not await run(in_db, can_deliver, uid, ident, origin == "event"):
         return
+    if origin == "event" and q:
+        body = await morning_body(run, ident, uid, body, q)
+        if not await run(in_db, can_deliver, uid, ident, True):
+            return
     markup = None
     if (kind or "").startswith("memory|"):
         markup = InlineKeyboardMarkup(
@@ -199,11 +229,44 @@ async def route_update(s, row, run):
         await s.notifier.set_delivery_pause(uid, "forbidden")
         return
     statement = (
-        "UPDATE advisor_events SET sent=now(),body='' WHERE id=%s AND uid=%s"
+        "UPDATE advisor_events SET sent=now(),body='',morning_context=NULL WHERE id=%s AND uid=%s"
         if origin == "event"
         else "UPDATE advisor_turns SET delivered_at=now() WHERE id=%s AND uid=%s"
     )
     await run(in_db, lambda db: db.execute(statement, (ident, uid)))
+
+
+async def morning_body(run, ident, uid, fallback, context):
+    def can_enrich(db):
+        p, _ = store.profile(db, uid)
+        return bool(
+            p
+            and p.external
+            and dialogue.models()
+            and store.meter(db, uid, "llm", 1, 60)
+            and store.meter(
+                db, 0, "llm", 1, int(os.getenv("UCB_DAILY_AI_UNITS", "300"))
+            )
+        )
+
+    body = fallback
+    if await run(in_db, can_enrich):
+        try:
+            body = await run(briefing.enrich, context)
+        except (requests.RequestException, KeyError, TypeError, ValueError) as exc:
+            log.warning("morning explanation unavailable %s", type(exc).__name__)
+
+    def save(db):
+        p, _ = store.profile(db, uid, True)
+        final = body if p and p.external else fallback
+        db.execute(
+            """UPDATE advisor_events SET body=%s,morning_context=NULL
+            WHERE id=%s AND uid=%s AND sent IS NULL AND expires>now()""",
+            (final, ident, uid),
+        )
+        return final
+
+    return await run(in_db, save)
 
 
 def wake(db, uid, epoch):
@@ -346,6 +409,12 @@ async def serve(s):
             await route_update(s, row, run)
             return True
 
+    async def morning_sender():
+        row = await run(in_db, deliverable, True)
+        if row:
+            await route_update(s, row, run)
+            return True
+
     async def accounts():
         users = await run(in_db, due_accounts)
         await asyncio.gather(*(run(sync_one, u) for u in users))
@@ -415,6 +484,7 @@ async def serve(s):
             (conversations, 1),
             (conversations, 1.3),
             (sender, 1),
+            (morning_sender, 2),
             (accounts, 4),
             (triggers, 40),
             (quotes, 120),

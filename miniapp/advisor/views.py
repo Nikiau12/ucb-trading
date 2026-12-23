@@ -68,7 +68,7 @@ def dashboard(
     fresh = {k: v for k, v in data.items() if v["at"] <= now < v["at"] + market.H}
     for coin, point in (store.cache(db, "intraday", 1100) or {}).items():
         if coin in fresh and point["at"] <= now < point["at"] + 900:
-            fresh[coin]["intraday"] = point
+            fresh[coin]["intraday"] = {k: v for k, v in point.items() if k != "closes"}
     events, failures = sources(db)
     profile = db.execute(
         "SELECT risk_pct,language FROM user_profiles WHERE telegram_user_id=%s", (uid,)

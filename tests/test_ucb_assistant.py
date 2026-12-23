@@ -18,6 +18,7 @@ from core import assistant_runtime as rt
 from miniapp import app, bingx_account, schema
 from miniapp.advisor import (
     alerts,
+    briefing,
     broker,
     dialogue,
     feeds,
@@ -1419,6 +1420,170 @@ def test_retry_order_and_deleted_conversation(connect):
         store.clear(db, 8)
     asyncio.run(rt.route_update(s, second, run))
     assert sent == [8, 8]
+
+
+def test_morning_edition_uses_previous_delivery_and_reads_new_source(
+    connect, monkeypatch
+):
+    at = datetime(2026, 12, 23, 8, 5, tzinfo=timezone.utc)
+    now = int(at.timestamp())
+    previous = now - 86400
+    fed = (
+        "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261222a.htm"
+    )
+
+    def release(timestamp, url):
+        return dict(
+            time=timestamp,
+            source="Fed",
+            url=url,
+            title="English headline",
+            coins=[],
+            scheduled=False,
+            date_only=False,
+            official=True,
+        )
+
+    monkeypatch.setattr(
+        briefing.feeds,
+        "download",
+        lambda url, **kwargs: (
+            "<main><p>The Federal Reserve kept the federal funds rate at 4.25 percent. "
+            "Officials emphasized persistent inflation and incoming data.</p></main>"
+            if url == fed
+            else pytest.fail("old or untrusted page fetched")
+        ),
+    )
+    monkeypatch.setenv("OPENAI_API_KEY", "offline-test")
+
+    def response(*args, **kwargs):
+        source = json.loads(kwargs["json"]["input"])["articles"][0]
+        assert "kept the federal funds rate" in source["text"]
+        assert "English headline" not in source["text"]
+        return SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: dict(
+                status="completed",
+                output=[
+                    dict(
+                        type="message",
+                        content=[
+                            dict(
+                                type="output_text",
+                                text="ФРС сохранила ставку на уровне 4,25%. В заявлении она подчеркнула, что инфляция остаётся высокой.",
+                            )
+                        ],
+                    )
+                ],
+            ),
+        )
+
+    monkeypatch.setattr(briefing.requests, "post", response)
+
+    with connect() as db:
+        store.save(
+            db,
+            101,
+            store.Preferences(reports=True, external=True, morning=8, watch="BTC", quiet_start=22, quiet_end=22),
+        )
+        db.execute(
+            """INSERT INTO advisor_events(uid,event_key,kind,body,expires,sent)
+                      VALUES(101,'am2026-12-22','reports','',now(),to_timestamp(%s))""",
+            (previous,),
+        )
+        store.put_cache(
+            db, "market", {"BTC": dict(at=now, price=47421.1, daily="D", change=5.53)}
+        )
+        store.put_cache(
+            db,
+            "intraday",
+            {
+                "BTC": dict(
+                    at=now,
+                    closes=[
+                        [previous, 47039.3, 47039.3],
+                        [now - 3600, 49000, 49583.9],
+                        [now, 47421.1, 47600],
+                    ],
+                )
+            },
+        )
+        store.put_cache(
+            db,
+            "news",
+            dict(
+                items=[
+                    release(now - 3600, fed),
+                    release(previous - 1, fed.replace("1222", "1209")),
+                    release(now - 1800, "https://example.org/news"),
+                ],
+                failed=[],
+            ),
+        )
+        store.put_cache(
+            db,
+            "briefing_bea",
+            [
+                dict(time=now + 3600, event="PCE"),
+                dict(time=now + 7 * 86400, event="ВВП"),
+            ],
+        )
+        alerts.evaluate(db, 101, now)
+        alerts.evaluate(db, 101, now)
+        assert (
+            db.execute(
+                "SELECT count(*) FROM advisor_events WHERE sent IS NULL"
+            ).fetchone()[0]
+            == 1
+        )
+        assert not rt.deliverable(db)
+        pending = rt.deliverable(db, True)
+        assert pending
+        assert "С прошлого утреннего выпуска биткоин прибавил 0,81%" in pending[2]
+        assert "49\u202f583,9 USDT" in pending[2]
+        assert "5,53%" not in pending[2]
+        assert (
+            "ценовой индекс потребительских расходов" in pending[2]
+            and "новую оценку роста" not in pending[2]
+        )
+
+    sent = []
+
+    async def send(**kwargs):
+        sent.append(kwargs["text"])
+
+    async def run(fn, *args):
+        return fn(*args)
+
+    def in_db(fn, *args):
+        with connect() as db:
+            return fn(db, *args)
+
+    monkeypatch.setattr(rt, "in_db", in_db)
+    s = SimpleNamespace(
+        notifier=SimpleNamespace(paused_users=set()),
+        bot_instance=SimpleNamespace(send_message=send),
+    )
+    asyncio.run(rt.route_update(s, pending, run))
+    assert "ФРС сохранила ставку на уровне 4,25%" in sent[0]
+    assert all(value not in sent[0] for value in ("http", "English", "Баланс", "ADX"))
+
+
+def test_briefing_does_not_take_republished_old_story_as_fresh(monkeypatch):
+    monkeypatch.setattr(
+        briefing.feeds,
+        "download",
+        lambda *a, **k: (
+            '<script>{"datePublished":"2026-12-10T08:00:00Z"}</script>'
+            "<main><p>Old coverage that was indexed again and cannot be described as news overnight.</p></main>"
+        ),
+    )
+    start = int(datetime(2026, 12, 22, 19, tzinfo=timezone.utc).timestamp())
+    article = {
+        "url": "https://invezz.com/news/2026/12/10/bitcoin-story/",
+        "official": False,
+    }
+    assert briefing._article(article, start, start + 43200) == ""
 
 
 def test_alert_requires_two_snapshots_then_only_on_recurrence(connect, monkeypatch):

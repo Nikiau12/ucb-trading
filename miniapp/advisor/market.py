@@ -136,6 +136,7 @@ def evaluate(rows, now=None):
         volume=round(closed[-1][4] / base, 2) if base else None,
         history=states[-560:],
         returns=[round(c[i] / c[i - 1] - 1, 8) for i in range(-42, 0)],
+        closes=[[r[0] + H, r[3], r[1]] for r in closed[-43:]],
     )
 
 
@@ -185,6 +186,7 @@ def intraday(rows, now):
         price=closed[-1][3],
         m15=regime(features(closed), len(closed) - 1),
         h1=regime(features(hourly), len(hourly) - 1),
+        closes=[[r[0] + 900, r[3], r[1]] for r in closed[-193:]],
     )
 
 
@@ -203,6 +205,6 @@ def correlation(a, b):
 
 def public(market):
     return {
-        k: {n: v for n, v in row.items() if n not in ("history", "returns")}
+        k: {n: v for n, v in row.items() if n not in ("history", "returns", "closes")}
         for k, row in market.items()
     }
