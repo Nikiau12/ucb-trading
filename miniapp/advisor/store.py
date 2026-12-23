@@ -223,11 +223,12 @@ def enqueue(db, uid, text, request_id, origin, *, trade_ref=None):
     if memory.enabled(p) and memory.intent(text) == "remember" and memory.unsafe(text):
         raise ValueError("invalid")
     old = db.execute(
-        "SELECT id,trade_ref FROM advisor_turns WHERE uid=%s AND request_id=%s",
+        "SELECT id,trade_ref,kind FROM advisor_turns WHERE uid=%s AND request_id=%s",
         (uid, request_id),
     ).fetchone()
     if old:
-        if old[1] != trade_ref:
+        original_ref = None if (old[2] or "").startswith("trade_followup|") else old[1]
+        if original_ref != trade_ref:
             raise ValueError("request")
         return old[0]
     if trade_ref is not None:
@@ -264,7 +265,7 @@ def claim(db):
 
 def recent(db, uid, limit=10, *, context=False):
     rows = db.execute(
-        """SELECT id,question,answer,model,created_at,kind FROM advisor_turns
+        """SELECT id,question,answer,model,created_at,kind,trade_ref FROM advisor_turns
         WHERE uid=%s AND created_at>now()-interval '30 days'
         AND (NOT %s OR id>(SELECT context_after FROM advisor_profiles WHERE uid=%s))
         ORDER BY id DESC LIMIT %s""",
@@ -278,6 +279,7 @@ def recent(db, uid, limit=10, *, context=False):
             model=r[3],
             at=r[4].isoformat(),
             kind=r[5],
+            **({"trade_ref": r[6]} if context else {}),
         )
         for r in reversed(rows)
     ]

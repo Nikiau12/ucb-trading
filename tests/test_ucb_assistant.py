@@ -1824,6 +1824,98 @@ def test_journal_review_uses_one_owned_trade_and_current_risk(connect, monkeypat
         assert "-3.2061 USDC" in reply["answer"]
 
 
+def test_review_followups_keep_the_same_position_until_topic_changes(
+    connect, monkeypatch
+):
+    monkeypatch.setenv("OPENAI_API_KEY", "offline-test")
+    closed = int(time.time()) - 60
+    long = dict(
+        id="123",
+        symbol="BTC-USDC",
+        currency="USDC",
+        coin="BTC",
+        side="LONG",
+        entry=100,
+        exit=95,
+        net=-10,
+        opened=closed - 3600,
+        closed=closed,
+        ts=closed,
+    )
+    short = dict(long, id="124", side="SHORT", exit=98, net=4)
+    with connect() as db:
+        fixture_view(db)
+        store.save(
+            db,
+            101,
+            store.Preferences(account=True, external=True, goal="Контроль риска"),
+        )
+        broker.write_records(
+            db,
+            101,
+            {
+                ("trade", "BTC-USDC123"): long,
+                ("trade", "BTC-USDC124"): short,
+                ("entry_risk", "BTC-USDC123"): dict(
+                    ts=closed - 3590,
+                    at=closed - 3590,
+                    currency="USDC",
+                    side="LONG",
+                    entry=100,
+                    stop=95,
+                    qty=2,
+                    equity=500,
+                ),
+            },
+        )
+    checked = []
+
+    def explain(question, facts, previous, p, language, deep, kind, *_):
+        if kind == "trade_review":
+            assert not previous and p.goal == "Контроль риска"
+            assert not ("BTC-USDC SHORT" in facts and "BTC-USDC LONG" in facts)
+        checked.append((kind, question))
+        return "Проверил факты по запросу.", "test-ai"
+
+    monkeypatch.setattr(dialogue, "explain", explain)
+
+    def ask(question="", ref=None):
+        request = str(uuid4())
+        with connect() as db:
+            ident = store.enqueue(db, 101, question, request, "web", trade_ref=ref)
+            job = store.claim(db)
+        dialogue.respond(connect, job)
+        with connect() as db:
+            assert (
+                store.enqueue(db, 101, question, request, "web", trade_ref=ref) == ident
+            )
+            return store.recent(db, 101, 1, context=True)[0]
+
+    initial = ask(ref="BTC-USDC123")
+    assert "Риск по первому снимку · 2% · выше текущего лимита" in initial["answer"]
+    with connect() as db:
+        db.execute("UPDATE user_profiles SET risk_pct=2.5 WHERE telegram_user_id=101")
+    follow = ask("Почему риск получился таким?")
+    assert follow["kind"].startswith("trade_followup|")
+    assert follow["trade_ref"] == "BTC-USDC123"
+    assert (
+        "Риск по первому снимку · 2% · в пределах текущего лимита" in follow["answer"]
+    )
+    assert "Стоп на снимке · 95 USDC" in ask("А какой тут был стоп?")["answer"]
+    assert ask("Создай калькулятор для этой сделки")["answer"] == topics.REFUSAL
+
+    assert "BTC-USDC SHORT" in ask(ref="BTC-USDC124")["answer"]
+    after_switch = ask("Какой был убыток по этой сделке?")
+    assert (
+        after_switch["trade_ref"] == "BTC-USDC124"
+        and "Реализованный PnL · 4 USDC" in after_switch["answer"]
+    )
+    new_topic = ask("А что сейчас на рынке ETH?")
+    assert new_topic["kind"].startswith("market|") and new_topic["trade_ref"] is None
+    assert "BTC-USDC" not in new_topic["answer"]
+    assert ("trade_review", "Почему риск получился таким?") in checked
+
+
 def test_entry_risk_survives_updates_and_uses_current_limit(connect, monkeypatch):
     started = int(time.time())
     now = started + 10

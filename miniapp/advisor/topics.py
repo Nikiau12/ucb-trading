@@ -75,13 +75,59 @@ _FOLLOWUP = re.compile(
     r"над чем (?:мне )?(?:стоит )?поработать(?: с учетом того,? что ты обо мне (?:знаешь|помнишь))?|"
     r"how so|why|tell me more|what does that mean)"
 )
+_TRADE_DETAIL = re.compile(
+    r"\b(?:риск\w*|стоп\w*|тейк\w*|капитал\w*|лимит\w*|объем\w*|комисси\w*|"
+    r"фандинг\w*|плеч\w*|пнл|pnl|убыт\w*|прибыл\w*|вход\w*|выход\w*|"
+    r"цена|цену|цифр\w*|расчет\w*|процент\w*|потерял\w*|закры[лт]\w*|risk|stop|loss|entry|exit|fees)\b"
+)
+_TRADE_REFERENCE = re.compile(
+    r"\b(?:эт(?:а|у|ой|ой-то) (?:сделк\w*|позици\w*)|"
+    r"это[мт] (?:лонг\w*|шорт\w*)|по ней|для нее|здесь|тут|this trade|that position)\b"
+)
+_TRADE_CONTEXT_CHANGE = re.compile(
+    rf"\b(?:{_ASSETS}|[a-z0-9]{{2,15}}[-_/]?usd[tc]|usd[tc]|битко\w*|биток|эфир\w*|солан\w*|"
+    r"рын(?:ок|к[аеу]|ки|ков)|market|новост\w*|news|сигнал\w*|"
+    r"друг\w*|следующ\w*|прошл\w*|последн\w*|сравни\w*|"
+    r"все|весь|общ\w*|суммар\w*|люб\w*|недел\w*|месяц\w*|за \d+ дн\w*|total|other trades|"
+    r"портфел\w*|открыт\w* позици\w*|настройк\w*|что такое|что значит|"
+    r"запомни|удали|забудь|измени|поменяй|поставь|передвинь|установи|закрой|открой|отмени)\b"
+)
 
 
 def _normalized(text):
     return " ".join(text.lower().replace("ё", "е").split()).strip(" ,.!?;")
 
 
-def request(question, *, followup=False):
+def selected_trade_followup(question):
+    text = _normalized(question)
+    if _TRADE_CONTEXT_CHANGE.search(text) or _ARTIFACT.search(text):
+        return False
+    if any(
+        token.upper() in _TICKERS for token in re.findall(r"\b[a-z0-9]{2,15}\b", text)
+    ):
+        return False
+    if _FOLLOWUP.fullmatch(text) or _TRADE_REFERENCE.search(text):
+        return True
+    if re.fullmatch(
+        r"(?:(?:а|и) )?(?:с учетом|учитывая) мо\w+ (?:стил\w+ (?:торговли)?|цел\w+|опыт\w+)",
+        text,
+    ):
+        return True
+    if re.search(r"\b(?:у меня|мой риск|мои сделки|мои позиции|мой баланс)\b", text):
+        return False
+    if _TRADE_DETAIL.fullmatch(re.sub(r"^(?:а|и) ", "", text)):
+        return True
+    return bool(
+        _TRADE_DETAIL.search(text)
+        and re.match(
+            r"^(?:(?:а|и|тогда) )?(?:почему|как|како\w*|какая|сколько|где|когда|"
+            r"объясни|покажи|посчитай|рассчитай|был ли|это|why|how|what|show me)\b",
+            text,
+        )
+    )
+
+
+def request(question, *, followup=False, selected_trade=False):
     """Return the admitted text. Independent requests for artifacts are dropped."""
     parts = _CLAUSES.split(question)
     allowed = []
@@ -98,6 +144,7 @@ def request(question, *, followup=False):
             followup = True
         elif not (
             (followup and _FOLLOWUP.fullmatch(text))
+            or (selected_trade and selected_trade_followup(text))
             or re.match(r"^(?:забудь|удали из памяти|не запоминай)\b", text)
         ):
             continue
