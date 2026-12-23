@@ -389,6 +389,20 @@ def trade_text(trade, per_trade, p):
     return "\n".join(lines)
 
 
+def _trade_result_text(trade):
+    if trade["net"] < 0:
+        result = "Сделка завершилась убытком."
+    elif trade["net"] > 0:
+        result = "Сделка завершилась прибылью."
+    else:
+        result = "Сделка закрылась без прибыли и убытка."
+    entry, exit_price = trade.get("entry"), trade.get("exit")
+    if entry is None or exit_price is None or entry == exit_price:
+        return result
+    movement = "выше" if exit_price > entry else "ниже"
+    return f"Средняя цена выхода {movement} средней цены входа. {result}"
+
+
 def _overview_scope(d, p, coin):
     """None means unrestricted. An empty selection of fresh rows stays empty."""
     if coin or not p.watch:
@@ -1058,8 +1072,10 @@ def explain(
         instruction += (
             " Review only the single closed BingX position in verified. If the user asks a "
             "specific follow-up, answer it first and avoid repeating the whole review. For a "
-            "general review, explain the observed result using the position's direction "
-            "and confirmed entry and exit when available. "
+            "general review, explain the observed result qualitatively: whether the position "
+            "closed above or below its entry, and why the available data can or cannot confirm "
+            "entry risk. Leave all figures to the card. Do not repeat, round or compute prices, "
+            "PnL, percentages, price differences, dates or holding times. "
             "If verified includes a risk calculation and comparison, explain their meaning using "
             "the first snapshot after opening and the current per-trade limit. Do not call the snapshot "
             "exactly simultaneous with the fill or imply the current limit was set when the trade opened. "
@@ -1499,12 +1515,15 @@ def respond(connect, job):
                 model = used_model
         except UnverifiedNumbers:
             log.warning("assistant explanation rejected: unverified_numbers")
-            answer = (
-                "Числа в пояснении не совпали со сводкой. Показываю только проверенные данные.\n\n"
-                + facts
-                if facts
-                else "Не удалось подтвердить числа в ответе. Уточни вопрос."
-            )
+            if selected is not None and inherited_ref is None:
+                answer = _trade_result_text(selected[0]) + "\n\n" + facts
+            elif facts:
+                answer = (
+                    "Числа в пояснении не совпали со сводкой. Показываю только проверенные данные.\n\n"
+                    + facts
+                )
+            else:
+                answer = "Не удалось подтвердить числа в ответе. Уточни вопрос."
         except (requests.RequestException, KeyError, TypeError, ValueError) as exc:
             # Never log the request, user context, API response or exception message.
             log.warning(
