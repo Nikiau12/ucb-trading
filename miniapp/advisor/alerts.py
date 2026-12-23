@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 
 from psycopg.types.json import Jsonb
 
-from . import dialogue, store, views
+from . import briefing, dialogue, market, store, views
 
 
 def quiet(p, at):
@@ -26,7 +26,7 @@ def allowed(p, kind, at):
     return p.frequency != "minimal" or kind in ("critical", "reports")
 
 
-def queue(db, uid, p, at, kind, key, body, life=1800):
+def queue(db, uid, p, at, kind, key, body, life=1800, *, morning_context=None):
     if not allowed(p, kind, at):
         return
     if kind in ("behavior", "important"):
@@ -38,9 +38,52 @@ def queue(db, uid, p, at, kind, key, body, life=1800):
         if count >= (2 if p.frequency == "active" else 1):
             return
     db.execute(
-        """INSERT INTO advisor_events(uid,event_key,kind,body,expires) VALUES(%s,%s,%s,%s,
+        """INSERT INTO advisor_events(uid,event_key,kind,body,morning_context,expires) VALUES(%s,%s,%s,%s,%s,
                 now()+%s*interval '1 second') ON CONFLICT DO NOTHING""",
-        (uid, key, kind, body[:3550], life),
+        (
+            uid,
+            key,
+            kind,
+            body[:3550],
+            Jsonb(morning_context) if morning_context else None,
+            life,
+        ),
+    )
+
+
+def morning_report(db, uid, p, at, today):
+    key = "am" + today
+    if (
+        not allowed(p, "reports", at)
+        or db.execute(
+            "SELECT 1 FROM advisor_events WHERE uid=%s AND event_key=%s", (uid, key)
+        ).fetchone()
+    ):
+        return
+    previous = db.execute(
+        """SELECT max(sent) FROM advisor_events WHERE uid=%s AND event_key LIKE 'am2%%' AND sent IS NOT NULL""",
+        (uid,),
+    ).fetchone()[0]
+    frames = store.cache(db, "market", market.H + 300) or {}
+    intraday = store.cache(db, "intraday", 1100) or {}
+    news, _ = views.sources(db)
+    bea = store.cache(db, "briefing_bea", 2 * market.DAY) or []
+    media = store.cache(db, "advisor_signal_media", 3600) or {}
+    coins = dialogue._overview_scope({"market": dict.fromkeys(market.COINS)}, p, None)
+    coins = sorted(coins or ("BTC",), key=lambda coin: coin != "BTC")
+    body, context = briefing.edition(
+        at, previous, coins, frames, intraday, news, bea, media
+    )
+    queue(
+        db,
+        uid,
+        p,
+        at,
+        "reports",
+        key,
+        body,
+        3600,
+        morning_context=context if p.external and context["articles"] else None,
     )
 
 
@@ -162,16 +205,7 @@ def evaluate(db, uid, now=None):
                     break
     if p.reports and at.minute < 15:
         if at.hour == p.morning:
-            body = (
-                dialogue.market_text(data, p)
-                + "\n\n"
-                + dialogue.news_text(data, p)[:800]
-            )
-            if p.account:
-                body += "\n\n" + dialogue.account_text(data, p)
-            queue(
-                db, uid, p, at, "reports", "am" + today, "Утренний обзор\n" + body, 3600
-            )
+            morning_report(db, uid, p, at, today)
         if at.hour == p.evening and r:
             if at.day == 1 or at.weekday() == 6:
                 days = 30 if at.day == 1 else 7

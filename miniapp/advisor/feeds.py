@@ -48,11 +48,15 @@ def request(source):
             "includeArticleBody": False,
             "apiKey": os.environ["NEWSAPI_AI_KEY"],
         }
+    return download(url, **args)
+
+
+def download(url, *, limit=4000000, timeout=(4, 10), **args):
     method = requests.post if args else requests.get
     with method(
         url,
         headers={"User-Agent": "UCB/1.0 (+https://t.me/ucbtrading_bot)"},
-        timeout=(4, 10),
+        timeout=timeout,
         allow_redirects=False,
         stream=True,
         **args,
@@ -62,7 +66,7 @@ def request(source):
         output = bytearray()
         for chunk in r.iter_content(32768):
             output.extend(chunk)
-            if len(output) > 4000000:
+            if len(output) > limit:
                 raise ValueError("large feed")
     return output.decode("utf-8-sig")
 
