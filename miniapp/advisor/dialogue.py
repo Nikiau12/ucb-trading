@@ -1056,8 +1056,10 @@ def explain(
         )
     if kind == "trade_review":
         instruction += (
-            " Review only the single closed BingX position in verified. Explain what drove the "
-            "observed result using its direction and confirmed entry and exit when available. "
+            " Review only the single closed BingX position in verified. If the user asks a "
+            "specific follow-up, answer it first and avoid repeating the whole review. For a "
+            "general review, explain the observed result using the position's direction "
+            "and confirmed entry and exit when available. "
             "If verified includes a risk calculation and comparison, explain their meaning using "
             "the first snapshot after opening and the current per-trade limit. Do not call the snapshot "
             "exactly simultaneous with the fill or imply the current limit was set when the trade opened. "
@@ -1138,12 +1140,13 @@ def explain(
     return text[:1300], model
 
 
-def _finish_turn(db, job, answer, kind, model="UCB"):
+def _finish_turn(db, job, answer, kind, model="UCB", *, trade_ref=None):
     ident, uid, _, _, claimed = job
     db.execute(
-        """UPDATE advisor_turns SET answer=%s,kind=%s,model=%s,finished_at=now()
+        """UPDATE advisor_turns SET answer=%s,kind=%s,model=%s,finished_at=now(),
+                                   trade_ref=COALESCE(trade_ref,%s)
            WHERE uid=%s AND id=%s AND claimed_at=%s AND finished_at IS NULL""",
-        (answer[:3800], kind, model, uid, ident, claimed),
+        (answer[:3800], kind, model, trade_ref, uid, ident, claimed),
     )
 
 
@@ -1158,11 +1161,14 @@ def respond(connect, job):
         if not p or turn is None:
             return
         trade_ref = turn[0]
+        inherited_ref = None
         prev = []
+        last = None
         if p.memory and trade_ref is None:
             for turn in store.recent(db, uid, 16, context=True):
                 if not turn["answer"] or turn["id"] >= ident:
                     continue
+                last = turn
                 if (turn["kind"] or "").split("|")[0] in (
                     "remember",
                     "recall",
@@ -1170,13 +1176,25 @@ def respond(connect, job):
                     "portrait",
                     "bingx_status",
                     "out_of_scope",
+                    "trade_review",
+                    "trade_followup",
                 ):
                     continue
                 question = topics.request(turn["question"], followup=bool(prev))
                 if question:
                     prev.append(dict(turn, question=question))
         if trade_ref is None:
-            q = topics.request(q, followup=bool(prev))
+            anchor = (
+                last["trade_ref"]
+                if last
+                and (last["kind"] or "").split("|")[0]
+                in ("trade_review", "trade_followup")
+                else None
+            )
+            q = topics.request(q, followup=bool(prev), selected_trade=bool(anchor))
+            if q and anchor and topics.selected_trade_followup(q):
+                trade_ref = inherited_ref = anchor
+                prev = []
         if q is None:
             _, ver = store.profile(db, uid, True)
             if ver == epoch:
@@ -1550,6 +1568,13 @@ def respond(connect, job):
                 "Сейчас доступна аналитика UCB без генерации AI. Попробуй «Рынок BTC», «Мои позиции», "
                 "«Риск», «Сделки за неделю», «Новости» или «Сигнал #123». Настройки открываются через /ai."
             )
+        if inherited_ref and kind == "trade_review":
+            kind = "trade_followup"
         _finish_turn(
-            db, job, answer, f"{kind}|{coin or ''}|{days}|{number or ''}", model
+            db,
+            job,
+            answer,
+            f"{kind}|{coin or ''}|{days}|{number or ''}",
+            model,
+            trade_ref=inherited_ref if kind == "trade_followup" else None,
         )
