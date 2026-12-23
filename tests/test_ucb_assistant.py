@@ -1731,7 +1731,17 @@ def test_profile_questions_with_empty_journal(connect, monkeypatch):
         assert not db.execute("SELECT 1 FROM advisor_meter WHERE kind='llm'").fetchone()
 
 
-def test_journal_review_uses_one_owned_trade_and_current_risk(connect, monkeypatch):
+@pytest.mark.parametrize(
+    "comment,keeps_comment",
+    [
+        ("Лонг закрылся ниже входа. Для проверки риска нужен исходный стоп.", True),
+        ("Лонг закрылся с убытком −3,21 USDC.", False),
+        ("Лонг закрылся с убытком −3,2061 USDT.", False),
+    ],
+)
+def test_journal_review_uses_one_owned_trade_and_current_risk(
+    connect, monkeypatch, comment, keeps_comment
+):
     monkeypatch.setattr(app, "telegram_user", lambda value: {"id": int(value)})
     monkeypatch.setenv("OPENAI_API_KEY", "offline-test")
     closed = int(time.time()) - 7 * 86400
@@ -1776,7 +1786,10 @@ def test_journal_review_uses_one_owned_trade_and_current_risk(connect, monkeypat
                 (uid, ref, closed, json.dumps(item)),
             )
 
-    def explain(question, facts, prev, p, language, deep, kind, *_):
+    real_explain = dialogue.explain
+    mock_explanation(monkeypatch, comment)
+
+    def explain(question, facts, prev, p, language, deep, kind, *args):
         assert "BTC-USDC LONG" in question and not prev
         assert kind == "trade_review" and p.trading == "среднесрочная"
         assert "-3.2061 USDC" in facts and "1,5%" in facts
@@ -1784,10 +1797,7 @@ def test_journal_review_uses_one_owned_trade_and_current_risk(connect, monkeypat
             value not in facts for value in ("-8.7654", "-9.8765", "-6.5432", "USDT")
         )
         assert "исходный стоп и капитал" in facts
-        return (
-            "Лонг закрылся ниже входа. Для проверки риска нужен план на момент входа.",
-            "test-ai",
-        )
+        return real_explain(question, facts, prev, p, language, deep, kind, *args)
 
     monkeypatch.setattr(dialogue, "explain", explain)
     with TestClient(app.app) as client:
@@ -1819,9 +1829,18 @@ def test_journal_review_uses_one_owned_trade_and_current_risk(connect, monkeypat
         path = f"{api}/answer/{turn}"
         assert client.get(path, headers=other).status_code == 404
         reply = client.get(path, headers=headers).json()
-        assert reply["model"] == "test-ai"
+        if keeps_comment:
+            assert reply["model"] == "gpt-6-luna"
+            assert reply["answer"].startswith(comment + "\n\nBingX")
+        else:
+            assert reply["model"] == "UCB"
+            assert comment not in reply["answer"]
+            assert reply["answer"].startswith(
+                "Средняя цена выхода ниже средней цены входа. Сделка завершилась убытком.\n\nBingX"
+            )
         assert "Риск на сделку по текущим настройкам · 1,5%" in reply["answer"]
         assert "-3.2061 USDC" in reply["answer"]
+        assert "исходный стоп и капитал" in reply["answer"]
 
 
 def test_review_followups_keep_the_same_position_until_topic_changes(
